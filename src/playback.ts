@@ -47,10 +47,13 @@ export function createPlayback(
         audio.volume = volume * nativeFadeLevel;
     }
 
-    function cancelFade() {
-        if (fadeTimer === undefined) return;
+    function clearFadeTimer() {
         clearTimeout(fadeTimer);
         fadeTimer = undefined;
+    }
+
+    function restoreOutput() {
+        clearFadeTimer();
         if (context && fadeGain) {
             fadeGain.cancelScheduledValues(0);
             fadeGain.setValueAtTime(1, context.currentTime);
@@ -60,14 +63,18 @@ export function createPlayback(
     }
 
     function reportPlayback() {
-        if (audio.paused || audio.ended) cancelFade();
+        if (audio.paused || audio.ended) clearFadeTimer();
         onPlaying(!audio.paused);
         spectrum.update();
     }
 
     audio.crossOrigin = "anonymous";
     applyNativeVolume();
-    for (const event of ["play", "pause", "ended", "emptied"]) {
+    audio.addEventListener("play", () => {
+        if (!audio.paused && fadeTimer === undefined) restoreOutput();
+        reportPlayback();
+    });
+    for (const event of ["pause", "ended", "emptied"]) {
         audio.addEventListener(event, reportPlayback);
     }
     audio.addEventListener("playing", activateAudio);
@@ -75,19 +82,20 @@ export function createPlayback(
 
     function play(fromUserGesture: boolean) {
         if (!audio.hasAttribute("src")) return;
+        clearFadeTimer();
         if (fromUserGesture) void activateAudio();
         void audio.play().catch(reportPlayback);
     }
 
     function setSource(url: string) {
-        cancelFade();
         audio.src = url;
         play(navigator.userActivation?.isActive ?? false);
     }
 
     function finishFade() {
+        // 暂停后保持静音，避免仍在输出的音频回到正常音量。
+        fadeTimer = undefined;
         audio.pause();
-        cancelFade();
     }
 
     function fadeOut() {
@@ -97,11 +105,30 @@ export function createPlayback(
         }
 
         void activateAudio();
-        if (context?.state === "running" && fadeGain) {
-            const start = context.currentTime;
-            fadeGain.setValueAtTime(1, start);
-            fadeGain.linearRampToValueAtTime(0, start + STOP_FADE_MS / 1000);
-            fadeTimer = setTimeout(finishFade, STOP_FADE_MS + FADE_STEP_MS);
+        const clock = context;
+        const gain = fadeGain;
+        if (clock?.state === "running" && gain) {
+            const start = clock.currentTime;
+            const end = start + STOP_FADE_MS / 1000;
+            gain.setValueAtTime(1, start);
+            gain.linearRampToValueAtTime(0, end);
+
+            const pauseAfterRamp = () => {
+                const remainingMs = (end - clock.currentTime) * 1000;
+                if (clock.state === "running" && remainingMs > 0) {
+                    fadeTimer = setTimeout(
+                        pauseAfterRamp,
+                        Math.max(FADE_STEP_MS, remainingMs),
+                    );
+                } else {
+                    if (remainingMs > 0) {
+                        gain.cancelScheduledValues(0);
+                        gain.setValueAtTime(0, clock.currentTime);
+                    }
+                    finishFade();
+                }
+            };
+            fadeTimer = setTimeout(pauseAfterRamp, STOP_FADE_MS + FADE_STEP_MS);
             return;
         }
 
@@ -121,10 +148,9 @@ export function createPlayback(
 
     function togglePlayback() {
         if (audio.paused) {
-            cancelFade();
             play(true);
         } else if (fadeTimer !== undefined) {
-            cancelFade();
+            restoreOutput();
         } else {
             fadeOut();
         }

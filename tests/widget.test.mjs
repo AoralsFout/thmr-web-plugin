@@ -423,6 +423,11 @@ for (const useWebAudio of [true, false]) {
         await page.emulateMedia({ reducedMotion: "reduce" });
         await page.addInitScript((enabled) => {
             localStorage.setItem("thmr-web-plugin:volume", "0.6");
+            const pause = HTMLMediaElement.prototype.pause;
+            HTMLMediaElement.prototype.pause = function () {
+                window.outputAtPause = window.fadeGain?.value ?? this.volume;
+                return pause.call(this);
+            };
             if (!enabled) {
                 window.AudioContext = undefined;
                 return;
@@ -458,6 +463,7 @@ for (const useWebAudio of [true, false]) {
                             initial,
                             pausedImmediately,
                             fadedWhilePlaying,
+                            atPause: window.outputAtPause,
                             after: output(),
                         });
                         return;
@@ -474,7 +480,8 @@ for (const useWebAudio of [true, false]) {
             initial,
             pausedImmediately: false,
             fadedWhilePlaying: true,
-            after: initial,
+            atPause: 0,
+            after: 0,
         });
         assert.equal(
             await page.getByRole("slider", { name: "音量" }).inputValue(),
@@ -493,8 +500,10 @@ for (const useWebAudio of [true, false]) {
             return audio.currentTime;
         });
         await page.waitForFunction(
-            ({ audio, time }) => audio.currentTime > time + 0.35 && !audio.paused,
-            { audio: media, time: resumedAt },
+            ({ audio, time, level }) =>
+                audio.currentTime > time + 0.35 && !audio.paused &&
+                (window.fadeGain?.value ?? audio.volume) === level,
+            { audio: media, time: resumedAt, level: initial },
             { timeout: 2_000 },
         );
 
