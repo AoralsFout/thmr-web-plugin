@@ -117,6 +117,11 @@
     cursor: pointer;
 }
 
+.thmr-container :is(.thmr-settings-btn, .thmr-settings-close, .thmr-controls-volume-icon) {
+    width: 26px;
+    height: 26px;
+}
+
 .thmr-icon-button > svg {
     width: 100%;
     height: 100%;
@@ -362,7 +367,7 @@
 
 .thmr-container .thmr-settings-close {
     justify-self: end;
-    font-size: 24px;
+    font-size: 20px;
     line-height: 1;
 }
 
