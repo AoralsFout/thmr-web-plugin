@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright";
+
+let browser;
+let server;
+let origin;
+
+before(async () => {
+    const script = await readFile(new URL("../dist/thmr.js", import.meta.url));
+    server = createServer((request, response) => {
+        if (request.url === "/thmr.js") {
+            response
+                .writeHead(200, { "Content-Type": "text/javascript" })
+                .end(script);
+            return;
+        }
+        const headScript =
+            request.url === "/early" ? '<script src="/thmr.js"></script>' : "";
+        response
+            .writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+            .end(
+                `<!doctype html><html data-theme="host"><head>${headScript}</head><body>Host page</body></html>`,
+            );
+    });
+    await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+    });
+    origin = `http://127.0.0.1:${server.address().port}`;
+    browser = await chromium.launch({
+        executablePath: process.env.THMR_CHROMIUM_EXECUTABLE,
+    });
+});
+
+after(async () => {
+    await browser?.close();
+    if (server?.listening)
+        await new Promise((resolve) => server.close(resolve));
+});
+
+const cors = { "Access-Control-Allow-Origin": "*" };
+
+function respondJson(route, json, status = 200) {
+    return route.fulfill({ json, status, headers: cors });
+}
+
+async function createPage(t) {
+    const page = await browser.newPage({
+        viewport: { width: 800, height: 600 },
+    });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error));
+    await page.route("https://thmr.yunmoan.cn/**", (route) =>
+        route.fulfill({
+            contentType: "image/svg+xml",
+            body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>',
+        }),
+    );
+    t.after(async () => {
+        await page.close();
+        assert.deepEqual(errors, []);
+    });
+    return page;
+}
+
+function silence() {
+    const sampleRate = 8000;
+    const samples = Buffer.alloc(sampleRate * 10, 128);
+    const header = Buffer.alloc(44);
+    header.write("RIFF");
+    header.writeUInt32LE(samples.length + 36, 4);
+    header.write("WAVEfmt ", 8);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate, 28);
+    header.writeUInt16LE(1, 32);
+    header.writeUInt16LE(8, 34);
+    header.write("data", 36);
+    header.writeUInt32LE(samples.length, 40);
+    return Buffer.concat([header, samples]);
+}
+
+test(
+    "the UMD embed mounts once and shares one selection, playback and volume path",
+    { timeout: 30_000 },
+    async (t) => {
+        const page = await createPage(t);
+        const requests = [];
+        const audio = silence();
+        await page.addInitScript(() => {
+            localStorage.setItem("volume", "0");
+            localStorage.setItem("theme", "dark");
+            const play = HTMLMediaElement.prototype.play;
+            let first = true;
+            HTMLMediaElement.prototype.play = function () {
+                if (first) {
+                    first = false;
+                    return Promise.reject(
+                        new DOMException("Autoplay blocked", "NotAllowedError"),
+                    );
+                }
+                return play.call(this);
+            };
+        });
+        await page.route("https://radio.yunmoan.cn/**", (route) => {
+            const { pathname } = new URL(route.request().url());
+            requests.push(pathname);
+            if (pathname === "/api/stations") {
+                return respondJson(route, [
+                    {
+                        id: "disabled",
+                        enabled: false,
+                        bitrates: [{ id: "64k" }],
+                    },
+                    {
+                        id: "empty",
+                        enabled: true,
+                        bitrates: [{ id: "64k", enabled: false }],
+                    },
+                    {
+                        id: "north station",
+                        name: "<b>北方电台</b>",
+                        enabled: true,
+                        bitrates: [{ id: "128k" }, { id: "192k" }],
+                    },
+                    {
+                        id: "south",
+                        name: "南方",
+                        enabled: true,
+                        bitrates: [{ id: "96k" }, { id: "192k" }],
+                    },
+                    {
+                        id: "solo",
+                        name: "独奏",
+                        enabled: true,
+                        bitrates: [{ id: "96k" }],
+                    },
+                ]);
+            }
+            if (pathname.endsWith("/status")) {
+                const title = pathname.includes("north")
+                    ? "北方曲目"
+                    : "南方曲目";
+                return respondJson(route, {
+                    current: pathname.includes("solo")
+                        ? null
+                        : { title, coverUrl: "/cover.svg" },
+                });
+            }
+            if (pathname.startsWith("/live/")) {
+                return route.fulfill({
+                    body: audio,
+                    contentType: "audio/wav",
+                    headers: cors,
+                });
+            }
+            return route.fulfill({ status: 404, headers: cors });
+        });
+
+        await page.goto(origin);
+        await page.addScriptTag({ url: `${origin}/thmr.js` });
+        await page.addScriptTag({ url: `${origin}/thmr.js` });
+        await page.getByText("北方曲目").waitFor();
+        assert.equal(await page.locator(".thmr-container").count(), 1);
+        assert.equal(await page.locator("style#thmr-styles").count(), 1);
+        assert.equal(
+            await page.locator("html").getAttribute("data-theme"),
+            "host",
+        );
+        assert.equal(
+            await page.locator(".thmr-container").getAttribute("data-theme"),
+            "dark",
+        );
+        assert.equal(
+            requests.filter((path) => path === "/api/stations").length,
+            1,
+        );
+        assert.equal(
+            requests.filter(
+                (path) => path === "/api/stations/north%20station/status",
+            ).length,
+            1,
+        );
+        assert.equal(
+            await page.locator("#thmr-radio").getAttribute("src"),
+            "https://radio.yunmoan.cn/live/north%20station/128k",
+        );
+
+        const slider = page.getByRole("slider", { name: "音量" });
+        assert.equal(await slider.inputValue(), "0");
+        await slider.press("End");
+        await page.getByRole("button", { name: "静音", exact: true }).click();
+        await page.getByRole("button", { name: "取消静音" }).click();
+        await page.getByRole("button", { name: "静音", exact: true }).waitFor();
+        assert.equal(await slider.inputValue(), "1");
+        assert.equal(
+            await page.evaluate(() =>
+                localStorage.getItem("thmr-web-plugin:volume"),
+            ),
+            "1",
+        );
+
+        await page.getByRole("button", { name: "播放" }).click();
+        await page.getByRole("button", { name: "暂停" }).click();
+        await page.getByRole("button", { name: "播放" }).waitFor();
+
+        const open = page.getByRole("button", { name: "设置", exact: true });
+        await open.press("Enter");
+        const stations = page.getByRole("group", { name: "频道" });
+        const profiles = page.getByRole("group", { name: "码率" });
+        assert.equal(await stations.getByRole("button").count(), 3);
+        assert.match(
+            await stations.getByRole("button", { pressed: true }).textContent(),
+            /<b>北方电台\s*<\/b>/,
+        );
+        assert.equal(await stations.locator("b").count(), 0);
+        await profiles.getByRole("button", { name: "192k" }).click();
+        assert.equal(
+            requests.filter(
+                (path) => path === "/api/stations/north%20station/status",
+            ).length,
+            1,
+        );
+
+        await stations.getByRole("button", { name: "南方" }).click();
+        assert.equal(
+            await profiles.getByRole("button", { pressed: true }).textContent(),
+            "192k",
+        );
+        assert.equal(
+            await page.locator("#thmr-radio").getAttribute("src"),
+            "https://radio.yunmoan.cn/live/south/192k",
+        );
+        await stations.getByRole("button", { name: "独奏" }).click();
+        assert.equal(
+            await profiles.getByRole("button", { pressed: true }).textContent(),
+            "96k",
+        );
+        assert.equal(
+            await page.locator("#thmr-radio").getAttribute("src"),
+            "https://radio.yunmoan.cn/live/solo/96k",
+        );
+
+        await page
+            .getByRole("group", { name: "样式" })
+            .getByRole("button", { name: "玻璃" })
+            .click();
+        await page.keyboard.press("Escape");
+        assert.equal(
+            await open.evaluate((button) => document.activeElement === button),
+            true,
+        );
+        await page.getByText("暂无标题").waitFor();
+
+        const panel = page.locator(".thmr-container");
+        const { x, y } = await panel.boundingBox();
+        await page.mouse.move(x + 8, y + 5);
+        await page.mouse.down();
+        await page.mouse.move(18, 160, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForFunction(
+            () =>
+                document
+                    .querySelector(".thmr-container")
+                    .getBoundingClientRect().left === 0,
+        );
+
+        await page.goto(`${origin}/early`);
+        assert.equal(
+            await page.locator(".thmr-container").getAttribute("data-style"),
+            "glass",
+        );
+        assert.equal(await slider.inputValue(), "1");
+    },
+);
+
+test(
+    "switching stations cancels an in-flight status and ignores its late result",
+    { timeout: 30_000 },
+    async (t) => {
+        const page = await createPage(t);
+        const requested = Promise.withResolvers();
+        const sendOldStatus = Promise.withResolvers();
+        const first = "https://radio.yunmoan.cn/api/stations/first/status";
+
+        await page.addInitScript((first) => {
+            const fetchNative = window.fetch;
+            window.fetch = async (url, options) => {
+                if (String(url) !== first) return fetchNative(url, options);
+                options.signal.addEventListener("abort", () => {
+                    document.body.dataset.cancelled = "true";
+                });
+                // Deliver the old response even when the transport loses the abort race.
+                const response = await fetchNative(url, {
+                    ...options,
+                    signal: undefined,
+                });
+                const json = response.json.bind(response);
+                response.json = async () => {
+                    const result = await json();
+                    setTimeout(() => {
+                        document.body.dataset.lateStatusDelivered = "true";
+                    }, 0);
+                    return result;
+                };
+                return response;
+            };
+        }, first);
+        await page.route("https://radio.yunmoan.cn/**", async (route) => {
+            const url = route.request().url();
+            if (url.endsWith("/api/stations")) {
+                return respondJson(
+                    route,
+                    ["first", "second"].map((id) => ({
+                        id,
+                        enabled: true,
+                        bitrates: [{ id: "128k" }],
+                    })),
+                );
+            }
+            if (url === first) {
+                requested.resolve();
+                await sendOldStatus.promise;
+                return respondJson(route, { current: { title: "旧频道曲目" } });
+            }
+            if (url.endsWith("/status"))
+                return respondJson(route, { current: { title: "新频道曲目" } });
+            return route.abort();
+        });
+
+        try {
+            await page.goto(`${origin}/early`);
+            await requested.promise;
+            await page
+                .getByRole("button", { name: "设置", exact: true })
+                .click();
+            await page.getByRole("button", { name: "second" }).click();
+            await page.waitForFunction(
+                () =>
+                    document.querySelector("#thmr-title").textContent ===
+                    "新频道曲目",
+            );
+            assert.equal(
+                await page.locator("body").getAttribute("data-cancelled"),
+                "true",
+            );
+            sendOldStatus.resolve();
+            await page
+                .locator('body[data-late-status-delivered="true"]')
+                .waitFor();
+            assert.equal(
+                await page.locator("#thmr-title").textContent(),
+                "新频道曲目",
+            );
+        } finally {
+            sendOldStatus.resolve();
+        }
+    },
+);
+
+test(
+    "settings work with an unavailable catalog and blocked storage",
+    { timeout: 30_000 },
+    async (t) => {
+        const page = await createPage(t);
+        await page.emulateMedia({
+            colorScheme: "light",
+            reducedMotion: "reduce",
+        });
+        await page.addInitScript(() => {
+            Object.defineProperty(window, "localStorage", {
+                get() {
+                    throw new DOMException("Storage blocked", "SecurityError");
+                },
+            });
+        });
+        await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+            respondJson(route, {}, 503),
+        );
+
+        await page.goto(`${origin}/early`);
+        await page.getByText("暂无标题").waitFor();
+        assert.equal(
+            await page.getByRole("button", { name: "播放" }).isDisabled(),
+            true,
+        );
+        const panel = page.locator(".thmr-container");
+        assert.equal(await panel.getAttribute("data-reduce-motion"), "true");
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.locator('.thmr-container[data-theme="dark"]').waitFor();
+        await page.getByRole("button", { name: "设置", exact: true }).click();
+        await page.getByRole("button", { name: "亮" }).click();
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page
+            .locator('.thmr-container[data-reduce-motion="false"]')
+            .waitFor();
+        assert.equal(await panel.getAttribute("data-theme"), "light");
+    },
+);

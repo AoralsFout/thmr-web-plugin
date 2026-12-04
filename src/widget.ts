@@ -1,30 +1,268 @@
-/**
- * 这个文件负责组件音乐信息更新
- */
-import type { stationStatus, widgetChanged } from "./types";
+import template from "./html/index.html?raw";
+import { enableDrag } from "./drag.ts";
+import { appearanceOptions } from "./preferences.ts";
+import type { Appearance, AppearanceKey } from "./preferences.ts";
+import type { Selection, Track } from "./radio.ts";
+import styles from "./styles/style.css?inline";
 
-const updateWidget = (
-    changed: widgetChanged,
-    current: stationStatus | null,
-) => {
-    if (changed.cover) {
-        const cover = document.getElementById(
-            "thmr-cover-img",
-        ) as HTMLImageElement;
-        cover.src = current?.current.coverUrl
-            ? "https://radio.yunmoan.cn" + current?.current.coverUrl
-            : "https://thmr.yunmoan.cn/assets/cover-fallback.svg";
-    }
-    if (changed.title) {
-        const title = document.getElementById("thmr-title") as HTMLElement;
-        title.textContent = current?.current.title || "暂无标题";
-    }
-    if (changed.subtitle) {
-        const subtitle = document.getElementById(
-            "thmr-subtitle",
-        ) as HTMLElement;
-        subtitle.textContent = current?.current.artist || "佚名";
-    }
-};
+const ROOT_SELECTOR = "#thmr-container";
+const SITE_ORIGIN = "https://thmr.yunmoan.cn";
+const FALLBACK_COVER = new URL("/assets/cover-fallback.svg", SITE_ORIGIN).href;
+const BACKGROUND = new URL("/background.png", SITE_ORIGIN).href;
 
-export { updateWidget };
+interface Option<Value extends string> {
+    value: Value;
+    label: string;
+}
+
+function createOptionGroup<Value extends string>(
+    parent: HTMLElement,
+    label: string,
+    choose: (value: Value) => void,
+) {
+    const section = document.createElement("div");
+    section.className = "thmr-settings-section";
+    const title = document.createElement("div");
+    title.className = "thmr-settings-section-title";
+    title.textContent = label;
+    const slide = document.createElement("div");
+    slide.className = "thmr-settings-slide";
+    slide.setAttribute("role", "group");
+    slide.setAttribute("aria-label", label);
+    const thumb = document.createElement("div");
+    thumb.className = "thmr-settings-slide-option-bg";
+    thumb.hidden = true;
+    slide.append(thumb);
+    section.append(title, slide);
+    parent.append(section);
+
+    const buttons = new Map<Value, HTMLButtonElement>();
+    let selected: HTMLButtonElement | undefined;
+
+    function positionThumb() {
+        thumb.hidden = !selected;
+        if (selected) {
+            thumb.style.left = `${selected.offsetLeft}px`;
+            thumb.style.width = `${selected.offsetWidth}px`;
+        }
+    }
+
+    const observer = new ResizeObserver(positionThumb);
+    observer.observe(slide);
+
+    function setOptions(options: readonly Option<Value>[]) {
+        if (selected) observer.unobserve(selected);
+        selected = undefined;
+        buttons.clear();
+        slide.replaceChildren(thumb);
+        for (const { value, label } of options) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "thmr-settings-slide-option";
+            button.setAttribute("aria-pressed", "false");
+            button.textContent = label;
+            button.addEventListener("click", () => choose(value));
+            buttons.set(value, button);
+            slide.append(button);
+        }
+        positionThumb();
+    }
+
+    function select(value: Value) {
+        const next = buttons.get(value);
+        if (next === selected) return;
+        if (selected) {
+            selected.setAttribute("aria-pressed", "false");
+            observer.unobserve(selected);
+        }
+        selected = next;
+        if (selected) {
+            selected.setAttribute("aria-pressed", "true");
+            observer.observe(selected);
+        }
+        positionThumb();
+    }
+
+    return { setOptions, select };
+}
+
+function bindAppearanceGroup<Key extends AppearanceKey>(
+    parent: HTMLElement,
+    key: Key,
+    choose: (key: Key, value: Appearance[Key]) => void,
+) {
+    const { label, values } = appearanceOptions[key];
+    const group = createOptionGroup<Appearance[Key]>(parent, label, (value) =>
+        choose(key, value),
+    );
+    const options = Object.entries(values) as [Appearance[Key], string][];
+    group.setOptions(options.map(([value, label]) => ({ value, label })));
+    return (appearance: Appearance) => group.select(appearance[key]);
+}
+
+interface Actions {
+    togglePlayback: () => void;
+    setVolume: (value: number) => void;
+    toggleMute: () => void;
+    scrollVolume: (delta: number) => void;
+    selectStation: (id: string) => void;
+    selectProfile: (id: string) => void;
+    selectAppearance: <Key extends AppearanceKey>(
+        key: Key,
+        value: Appearance[Key],
+    ) => void;
+}
+
+export function mountWidget(version: string) {
+    if (document.querySelector(ROOT_SELECTOR)) return;
+
+    const markup = document.createElement("template");
+    markup.innerHTML = template;
+    const root = markup.content.querySelector<HTMLElement>(ROOT_SELECTOR);
+    if (!root) throw new Error("THMR widget template has no root");
+    const panel = root;
+
+    function element<ElementType extends Element>(id: string) {
+        const match = panel.querySelector<ElementType>(`#${id}`);
+        if (!match) throw new Error(`Missing THMR widget element: ${id}`);
+        return match;
+    }
+
+    const audio = element<HTMLAudioElement>("thmr-radio");
+    const canvas = element<HTMLCanvasElement>("thmr-spectrum-canvas");
+    const main = element<HTMLElement>("thmr-main");
+    const settings = element<HTMLElement>("thmr-settings");
+    const open = element<HTMLButtonElement>("thmr-settings-btn");
+    const close = element<HTMLButtonElement>("thmr-settings-close");
+    const settingsOptions = element<HTMLElement>("thmr-settings-options");
+    const cover = element<HTMLImageElement>("thmr-cover-img");
+    const title = element<HTMLElement>("thmr-title");
+    const artist = element<HTMLElement>("thmr-subtitle");
+    const play = element<HTMLButtonElement>("thmr-controls-play");
+    const mute = element<HTMLButtonElement>("thmr-controls-volume-icon");
+    const volume = element<HTMLInputElement>("thmr-volume-slider");
+    const volumeTrack = element<HTMLElement>("thmr-controls-volume-prog");
+    const volumeValue = element<HTMLElement>("thmr-controls-volume-value");
+
+    cover.src = FALLBACK_COVER;
+    cover.addEventListener("error", () => {
+        if (cover.src !== FALLBACK_COVER) cover.src = FALLBACK_COVER;
+    });
+    element<HTMLImageElement>("thmr-background-img").src = BACKGROUND;
+    element("thmr-version").textContent = version;
+
+    const stylesheet = document.createElement("style");
+    stylesheet.id = "thmr-styles";
+    stylesheet.textContent = styles;
+    document.head.append(stylesheet);
+    document.body.append(panel);
+    enableDrag(panel);
+
+    function setSettingsOpen(isOpen: boolean) {
+        open.setAttribute("aria-expanded", String(isOpen));
+        main.inert = isOpen;
+        settings.inert = !isOpen;
+        (isOpen ? close : open).focus();
+    }
+
+    open.addEventListener("click", () => setSettingsOpen(true));
+    close.addEventListener("click", () => setSettingsOpen(false));
+    settings.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            setSettingsOpen(false);
+        }
+    });
+
+    function renderPlaying(playing: boolean) {
+        play.dataset.playing = String(playing);
+        play.setAttribute("aria-label", playing ? "暂停" : "播放");
+    }
+
+    function renderVolume(value: number) {
+        const percent = Math.round(value * 100);
+        volume.valueAsNumber = value;
+        volumeTrack.style.setProperty("--progress", `${percent}%`);
+        volumeValue.textContent = String(percent);
+        mute.setAttribute("aria-label", value === 0 ? "取消静音" : "静音");
+    }
+
+    let displayedCover = FALLBACK_COVER;
+
+    function renderTrack(track: Track | null) {
+        const nextCover = track?.coverUrl || FALLBACK_COVER;
+        const nextTitle = track?.title || "暂无标题";
+        const nextArtist = track?.artist || "佚名";
+        if (nextCover !== displayedCover) {
+            displayedCover = nextCover;
+            cover.src = nextCover;
+        }
+        if (title.textContent !== nextTitle) title.textContent = nextTitle;
+        if (artist.textContent !== nextArtist) artist.textContent = nextArtist;
+    }
+
+    function bind(actions: Actions) {
+        play.addEventListener("click", actions.togglePlayback);
+        mute.addEventListener("click", actions.toggleMute);
+        mute.addEventListener(
+            "wheel",
+            (event) => {
+                event.preventDefault();
+                actions.scrollVolume(event.deltaY);
+            },
+            { passive: false },
+        );
+        volume.addEventListener("input", () =>
+            actions.setVolume(volume.valueAsNumber),
+        );
+
+        const stationGroup = createOptionGroup(
+            settingsOptions,
+            "频道",
+            actions.selectStation,
+        );
+        const profileGroup = createOptionGroup(
+            settingsOptions,
+            "码率",
+            actions.selectProfile,
+        );
+        const renderAppearanceOptions = (
+            Object.keys(appearanceOptions) as AppearanceKey[]
+        ).map((key) =>
+            bindAppearanceGroup(settingsOptions, key, actions.selectAppearance),
+        );
+        let previousSelection: Selection | undefined;
+
+        function renderSelection(selection: Selection) {
+            if (selection.stations !== previousSelection?.stations) {
+                stationGroup.setOptions(
+                    selection.stations.map((station) => ({
+                        value: station.id,
+                        label: station.name.replace("电台", "电台\n"),
+                    })),
+                );
+            }
+            if (selection.station !== previousSelection?.station) {
+                profileGroup.setOptions(
+                    selection.station.profiles.map((id) => ({
+                        value: id,
+                        label: id,
+                    })),
+                );
+            }
+            stationGroup.select(selection.station.id);
+            profileGroup.select(selection.profileId);
+            previousSelection = selection;
+            play.disabled = false;
+        }
+
+        function renderAppearance(appearance: Appearance) {
+            Object.assign(panel.dataset, appearance);
+            for (const render of renderAppearanceOptions) render(appearance);
+        }
+
+        return { renderSelection, renderAppearance };
+    }
+
+    return { audio, canvas, bind, renderPlaying, renderVolume, renderTrack };
+}

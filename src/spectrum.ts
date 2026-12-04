@@ -1,80 +1,92 @@
-/**
- * 这个文件专门进行频谱分析与绘制
- */
+const FFT_SIZE = 128;
+const BAR_WIDTH = 2;
+const BAR_SPACING = 3;
 
-import { Settings } from "./session";
+export function createSpectrum(
+    audio: HTMLAudioElement,
+    canvas: HTMLCanvasElement,
+) {
+    const drawing = canvas.getContext("2d");
+    let context: AudioContext | undefined;
+    let analyser: AnalyserNode | undefined;
+    let data: Uint8Array<ArrayBuffer> | undefined;
+    let frame: number | undefined;
+    let reducedMotion = false;
 
-const fftSize = 128;
-const barWidth = 2;
-const barGap = 1;
+    function draw() {
+        frame = undefined;
+        if (!drawing || !analyser || !data) return;
+        analyser.getByteFrequencyData(data);
+        const { width, height } = canvas;
+        drawing.clearRect(0, 0, width, height);
+        drawing.globalAlpha = 0.5;
 
-let audioCtx: AudioContext | null;
-let analyser: AnalyserNode | null;
-let dataArray: Uint8Array<ArrayBuffer> | null;
-let bufferLength: number | null = null;
-let ctx: CanvasRenderingContext2D | null;
-let canvas: HTMLCanvasElement;
-
-const init = (audio: HTMLAudioElement) => {
-    canvas = document.getElementById(
-        "thmr-spectrum-canvas",
-    ) as HTMLCanvasElement;
-    ctx = canvas.getContext("2d");
-    audioCtx = new window.AudioContext();
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = fftSize;
-    const source = audioCtx.createMediaElementSource(audio);
-    source.connect(analyser);
-    analyser.connect(audioCtx.destination);
-    bufferLength = analyser.frequencyBinCount;
-    dataArray = new Uint8Array(bufferLength);
-    draw();
-};
-
-const draw = () => {
-    if (
-        audioCtx &&
-        analyser &&
-        dataArray &&
-        bufferLength &&
-        ctx &&
-        !Settings.getSettings("reduceMotion")
-    ) {
-        analyser.getByteFrequencyData(dataArray);
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.globalAlpha = 0.5;
-
-        let xf = canvas.width / 2 + barWidth / 2 + barGap / 2;
-        let xb = canvas.width / 2 - barWidth / 2 - barGap / 2;
-
-        for (let i = 0; i < bufferLength; i++) {
-            // 取值 0-255
-            const normal = dataArray[i] / 255;
-            const barHeight = (canvas.height * normal) / 3;
-            const grad = ctx.createLinearGradient(
+        for (const [index, level] of data.entries()) {
+            const barHeight = (height * level) / (255 * 3);
+            if (barHeight === 0) continue;
+            const offset = (index + 0.5) * BAR_SPACING;
+            const gradient = drawing.createLinearGradient(
                 0,
-                canvas.height,
+                height,
                 0,
-                canvas.height - barHeight,
+                height - barHeight,
             );
-            grad.addColorStop(0, "rgba(255,0,0,1)");
-            grad.addColorStop(0.2, "rgba(255,0,0,1)");
-            grad.addColorStop(1, "rgba(255,0,0,0)");
-            ctx.fillStyle = grad;
-            ctx.fillRect(xf, canvas.height - barHeight, barWidth, barHeight);
-            ctx.fillRect(xb, canvas.height - barHeight, barWidth, barHeight);
-            xf += barWidth + barGap;
-            xb -= barWidth + barGap;
+            gradient.addColorStop(0, "red");
+            gradient.addColorStop(0.2, "red");
+            gradient.addColorStop(1, "transparent");
+            drawing.fillStyle = gradient;
+            drawing.fillRect(
+                width / 2 + offset,
+                height - barHeight,
+                BAR_WIDTH,
+                barHeight,
+            );
+            drawing.fillRect(
+                width / 2 - offset,
+                height - barHeight,
+                BAR_WIDTH,
+                barHeight,
+            );
+        }
+        update();
+    }
+
+    function update() {
+        if (analyser && !audio.paused && !reducedMotion) {
+            frame ??= requestAnimationFrame(draw);
+        } else if (frame !== undefined) {
+            cancelAnimationFrame(frame);
+            frame = undefined;
+            drawing?.clearRect(0, 0, canvas.width, canvas.height);
         }
     }
-    requestAnimationFrame(draw);
-};
 
-const cleanCanvas = () => {
-    ctx?.clearRect(0, 0, canvas.width, canvas.height);
-};
+    async function activate() {
+        if (!drawing || reducedMotion || typeof AudioContext === "undefined")
+            return;
+        try {
+            context ??= new AudioContext();
+            await context.resume();
+            if (!analyser) {
+                const node = context.createAnalyser();
+                node.fftSize = FFT_SIZE;
+                node.connect(context.destination);
+                context.createMediaElementSource(audio).connect(node);
+                analyser = node;
+                data = new Uint8Array(analyser.frequencyBinCount);
+            }
+            update();
+        } catch {
+            // A missing or blocked Web Audio graph still permits native playback.
+        }
+    }
 
-export const Spectrum = {
-    init,
-    cleanCanvas,
-};
+    function setReducedMotion(value: boolean) {
+        reducedMotion = value;
+        update();
+        if (!value && !audio.paused && navigator.userActivation?.isActive)
+            void activate();
+    }
+
+    return { activate, setReducedMotion, update };
+}
