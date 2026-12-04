@@ -349,6 +349,7 @@
 }
 
 .thmr-container .thmr-controls-play {
+    padding: 7px;
     border-radius: 50%;
     background-color: var(--thmr-accent);
     color: #fff;

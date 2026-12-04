@@ -121,6 +121,101 @@ function silence() {
     return Buffer.concat([header, samples]);
 }
 
+function blockInitialAutoplay() {
+    const play = HTMLMediaElement.prototype.play;
+    let first = true;
+    HTMLMediaElement.prototype.play = function () {
+        if (first) {
+            first = false;
+            return Promise.reject(
+                new DOMException("Autoplay blocked", "NotAllowedError"),
+            );
+        }
+        return play.call(this);
+    };
+}
+
+test(
+    "the spectrum clears when a frame runs before the pause event",
+    { timeout: 30_000 },
+    async (t) => {
+        const page = await createPage(t);
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.addInitScript(blockInitialAutoplay);
+        const audio = silence();
+        await page.route("https://radio.yunmoan.cn/**", (route) => {
+            const path = new URL(route.request().url()).pathname;
+            if (path === "/api/stations") {
+                return respondJson(route, [
+                    {
+                        id: "station",
+                        enabled: true,
+                        bitrates: [{ id: "128k" }],
+                    },
+                ]);
+            }
+            if (path.startsWith("/live/")) {
+                return route.fulfill({
+                    body: audio,
+                    contentType: "audio/wav",
+                    headers: cors,
+                });
+            }
+            return respondJson(route, { current: null });
+        });
+
+        await page.goto(`${origin}/early`);
+        await page.evaluate(() => {
+            const frame = {
+                pending: undefined,
+                advance() {
+                    const callback = this.pending;
+                    this.pending = undefined;
+                    callback(performance.now());
+                },
+            };
+            window.spectrumFrame = frame;
+            window.requestAnimationFrame = (callback) => {
+                frame.pending = callback;
+                return 1;
+            };
+            window.cancelAnimationFrame = () => {
+                frame.pending = undefined;
+            };
+            AnalyserNode.prototype.getByteFrequencyData = (levels) => {
+                levels.fill(192);
+            };
+        });
+        await page.getByRole("button", { name: "播放" }).click();
+        await page.waitForFunction(() => Boolean(window.spectrumFrame.pending));
+
+        const filledBeforePause = await page.evaluate(() => {
+            const frame = window.spectrumFrame;
+            const canvas = document.querySelector("#thmr-spectrum-canvas");
+            frame.advance();
+            const pixels = canvas
+                .getContext("2d")
+                .getImageData(0, 0, canvas.width, canvas.height).data;
+            // pause() 立即更新媒体状态，pause 事件稍后派发。
+            document.querySelector("#thmr-radio").pause();
+            frame.advance();
+            return pixels.some((channel) => channel !== 0);
+        });
+
+        assert.equal(filledBeforePause, true);
+        await page.getByRole("button", { name: "播放" }).waitFor();
+        const hasResidualPixels = await page
+            .locator("#thmr-spectrum-canvas")
+            .evaluate((canvas) => {
+                const pixels = canvas
+                    .getContext("2d")
+                    .getImageData(0, 0, canvas.width, canvas.height).data;
+                return pixels.some((channel) => channel !== 0);
+            });
+        assert.equal(hasResidualPixels, false);
+    },
+);
+
 test(
     "the UMD embed mounts once and shares one selection, playback and volume path",
     { timeout: 30_000 },
@@ -131,18 +226,8 @@ test(
         await page.addInitScript(() => {
             localStorage.setItem("volume", "0");
             localStorage.setItem("theme", "dark");
-            const play = HTMLMediaElement.prototype.play;
-            let first = true;
-            HTMLMediaElement.prototype.play = function () {
-                if (first) {
-                    first = false;
-                    return Promise.reject(
-                        new DOMException("Autoplay blocked", "NotAllowedError"),
-                    );
-                }
-                return play.call(this);
-            };
         });
+        await page.addInitScript(blockInitialAutoplay);
         await page.route("https://radio.yunmoan.cn/**", (route) => {
             const { pathname } = new URL(route.request().url());
             requests.push(pathname);

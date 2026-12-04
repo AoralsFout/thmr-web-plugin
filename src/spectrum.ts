@@ -13,9 +13,24 @@ export function createSpectrum(
     let frame: number | undefined;
     let reducedMotion = false;
 
+    function shouldDraw() {
+        return !audio.paused && !audio.ended && !reducedMotion;
+    }
+
+    function stopDrawing() {
+        if (frame !== undefined) {
+            cancelAnimationFrame(frame);
+            frame = undefined;
+        }
+        drawing?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
     function draw() {
         frame = undefined;
-        if (!drawing || !analyser || !data) return;
+        if (!drawing || !analyser || !data || !shouldDraw()) {
+            stopDrawing();
+            return;
+        }
         analyser.getByteFrequencyData(data);
         const { width, height } = canvas;
         drawing.clearRect(0, 0, width, height);
@@ -52,12 +67,10 @@ export function createSpectrum(
     }
 
     function update() {
-        if (analyser && !audio.paused && !reducedMotion) {
+        if (analyser && shouldDraw()) {
             frame ??= requestAnimationFrame(draw);
-        } else if (frame !== undefined) {
-            cancelAnimationFrame(frame);
-            frame = undefined;
-            drawing?.clearRect(0, 0, canvas.width, canvas.height);
+        } else {
+            stopDrawing();
         }
     }
 
@@ -77,7 +90,7 @@ export function createSpectrum(
             }
             update();
         } catch {
-            // A missing or blocked Web Audio graph still permits native playback.
+            // 音频分析不可用时，浏览器仍可正常播放。
         }
     }
 
