@@ -299,6 +299,7 @@
 }
 
 .thmr-cover {
+    position: relative;
     width: 80px;
     height: 80px;
     display: flex;
@@ -309,11 +310,23 @@
     pointer-events: none;
 }
 
+.thmr-cover-layers {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+}
+
 .thmr-cover-img {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
     user-select: none;
+}
+
+.thmr-cover-img + .thmr-cover-img {
+    mix-blend-mode: plus-lighter;
 }
 
 .thmr-content {
@@ -333,16 +346,34 @@
     align-items: center;
 }
 
-.thmr-title {
-    font-size: 16px;
-    font-weight: bold;
-    /* 不换行 */
-    white-space: nowrap;
+.thmr-track-text {
+    position: relative;
     overflow: hidden;
-    text-overflow: ellipsis;
     user-select: none;
     color: var(--text-color);
     transition: color 0.2s ease-in-out;
+
+    > span {
+        display: block;
+    }
+
+    > [aria-hidden="true"] {
+        position: absolute;
+        inset: 0;
+    }
+}
+
+.thmr-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+    font-weight: bold;
+
+    > span {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
 }
 
 .thmr-container .thmr-settings-btn,
@@ -370,9 +401,6 @@
 
 .thmr-subtitle {
     font-size: 14px;
-    user-select: none;
-    color: var(--text-color);
-    transition: color 0.2s ease-in-out;
 }
 
 .thmr-controls {
@@ -387,15 +415,6 @@
     border-radius: 50%;
     background-color: var(--thmr-accent);
     color: #fff;
-}
-
-#thmr-controls-pause-icon,
-.thmr-controls-play[data-playing="true"] #thmr-controls-play-icon {
-    display: none;
-}
-
-.thmr-controls-play[data-playing="true"] #thmr-controls-pause-icon {
-    display: block;
 }
 
 .thmr-controls-play:disabled {

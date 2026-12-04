@@ -32,7 +32,7 @@ function start() {
                 !initial || preferences.initialPlaying,
             );
         },
-        onTrack: widget.renderTrack,
+        onStatus: widget.renderStatus,
     });
     const view = widget.bind({
         initialPosition: preferences.initialPosition,

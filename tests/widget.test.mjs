@@ -93,7 +93,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
                 <div class="thmr-container" id="thmr-container">
                     <div id="thmr-settings">宿主设置</div>
                 </div>
-                <div id="thmr-controls-pause-icon">宿主图标</div>
+                <div id="thmr-playback-icon">宿主图标</div>
             </body>
         </html>
     `);
@@ -124,7 +124,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
                 document.getElementById("thmr-container"),
             ).position,
             documentIconDisplay: getComputedStyle(
-                document.getElementById("thmr-controls-pause-icon"),
+                document.getElementById("thmr-playback-icon"),
             ).display,
             hostDisplay: getComputedStyle(host).display,
             panelTop: panel.top,
@@ -383,6 +383,26 @@ function blockInitialAutoplay() {
     };
 }
 
+function controlAnimationFrames() {
+    const pending = new Map();
+    let nextId = 0;
+    let time = performance.now();
+    performance.now = () => time;
+    window.animationFrames = {
+        advance(ms = 16) {
+            time += ms;
+            const callbacks = [...pending.values()];
+            pending.clear();
+            for (const callback of callbacks) callback(time);
+        },
+    };
+    window.requestAnimationFrame = (callback) => {
+        pending.set(++nextId, callback);
+        return nextId;
+    };
+    window.cancelAnimationFrame = (id) => pending.delete(id);
+}
+
 function serveTestStation(
     page,
     audio,
@@ -432,6 +452,250 @@ test("autoplay draws the spectrum without a user gesture", async (t) => {
         canvas,
         { timeout: 2_000 },
     );
+});
+
+test("playback icon morphs, reverses and respects reduced motion", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(blockInitialAutoplay);
+    await serveTestStation(page, wave());
+    await page.goto(`${origin}/early`);
+    await page.evaluate(controlAnimationFrames);
+
+    const icon = page.locator("#thmr-playback-icon");
+    const media = page.locator("#thmr-radio");
+    const play = page.getByRole("button", { name: "播放", exact: true });
+    const pause = page.getByRole("button", { name: "暂停", exact: true });
+    const playPath = await icon.getAttribute("d");
+    const pausePath = await icon.getAttribute("data-pause-path");
+    const commands = (path) => path.match(/[MLQZ]/g);
+    assert.deepEqual(commands(playPath), commands(pausePath));
+
+    const advance = (time) => page.evaluate((ms) => window.animationFrames.advance(ms), time);
+    await play.click();
+    await pause.waitFor();
+    await advance(90);
+    const halfway = await icon.getAttribute("d");
+    assert.notEqual(halfway, playPath);
+    assert.notEqual(halfway, pausePath);
+    assert.ok(!halfway.includes("NaN"));
+
+    await media.evaluate((audio) => audio.pause());
+    await play.waitFor();
+    assert.equal(await icon.getAttribute("d"), halfway);
+    await advance(45);
+    assert.notEqual(await icon.getAttribute("d"), playPath);
+    await advance(45);
+    assert.equal(await icon.getAttribute("d"), playPath);
+
+    await play.click();
+    await pause.waitFor();
+    await advance(180);
+    assert.equal(await icon.getAttribute("d"), pausePath);
+    await media.evaluate((audio) => audio.pause());
+    await play.waitFor();
+    await advance(90);
+    assert.equal(await icon.getAttribute("d"), halfway);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator('.thmr-container[data-reduce-motion="true"]').waitFor();
+    assert.equal(await icon.getAttribute("d"), playPath);
+    await advance(180);
+    assert.equal(await icon.getAttribute("d"), playPath);
+    await play.click();
+    await pause.waitFor();
+    assert.equal(await icon.getAttribute("d"), pausePath);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("group", { name: "减少动画效果" })
+        .getByRole("button", { name: "开", exact: true }).click();
+    await page.getByRole("button", { name: "关闭设置" }).click();
+    await media.evaluate((audio) => audio.pause());
+    await play.waitFor();
+    assert.equal(await icon.getAttribute("d"), playPath);
+});
+
+test("track text slides and decoded covers fade with the latest metadata", async (t) => {
+    const page = await createPage(t);
+    await page.clock.install();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(blockInitialAutoplay);
+    await page.addInitScript(() => {
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+            const animation = animate.apply(this, args);
+            animation.pause();
+            animation.currentTime = 0;
+            return animation;
+        };
+        const decode = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = function () {
+            const url = this.src;
+            return decode.call(this).then(() => {
+                if (url.endsWith("/late.svg")) window.lateCoverDecoded = true;
+            });
+        };
+    });
+    await serveTestStation(page, wave());
+    let track = { title: "第一首", artist: "第一位", coverUrl: "/covers/first.svg" };
+    await page.route("https://radio.yunmoan.cn/api/stations/*/status", (route) =>
+        respondJson(route, { current: track }),
+    );
+    const secondCover = Promise.withResolvers();
+    const lateCover = Promise.withResolvers();
+    await page.route("https://radio.yunmoan.cn/covers/*.svg", async (route) => {
+        const url = route.request().url();
+        if (url.endsWith("/second.svg")) await secondCover.promise;
+        if (url.endsWith("/late.svg")) await lateCover.promise;
+        if (url.endsWith("/broken.svg")) return route.fulfill({ status: 404 });
+        const color = url.endsWith("/first.svg") ? "red" : "blue";
+        return route.fulfill({
+            contentType: "image/svg+xml",
+            body: `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="${color}"/></svg>`,
+        });
+    });
+
+    const panel = page.locator("#thmr-container");
+    const cover = page.locator("#thmr-cover-img");
+    const covers = page.locator(".thmr-cover-img");
+    const title = page.locator("#thmr-title");
+    const artist = page.locator("#thmr-subtitle");
+    async function changeTrack(next) {
+        track = next;
+        await page.clock.fastForward(10_000);
+        await page.getByText(next.title, { exact: true }).waitFor({ state: "attached" });
+        assert.equal(await title.textContent(), next.title);
+        assert.equal(await artist.textContent(), next.artist);
+    }
+
+    try {
+        await page.goto(`${origin}/early`);
+        await page.locator('#thmr-cover-img[src$="/first.svg"]').waitFor();
+        await panel.evaluate((element) => {
+            for (const animation of element.getAnimations({ subtree: true })) {
+                animation.finish();
+            }
+        });
+        await covers.nth(1).waitFor({ state: "detached" });
+
+        await changeTrack({
+            title: "第二首", artist: "第二位", coverUrl: "/covers/second.svg",
+        });
+        assert.match(await cover.getAttribute("src"), /\/first\.svg$/);
+        const slides = await page.locator(".thmr-track-text").evaluateAll((lanes) =>
+            lanes.map((lane) => {
+                for (const animation of lane.getAnimations({ subtree: true })) {
+                    animation.currentTime = 110;
+                }
+                const offset = (element) =>
+                    new DOMMatrixReadOnly(getComputedStyle(element).transform).m42;
+                return {
+                    outgoing: offset(lane.querySelector('[aria-hidden="true"]')),
+                    incoming: offset(lane.querySelector("[id]")),
+                };
+            }),
+        );
+        assert.equal(slides.length, 2);
+        assert.ok(slides.every(({ outgoing, incoming }) => outgoing < 0 && incoming > 0));
+
+        secondCover.resolve();
+        await page.locator('#thmr-cover-img[src$="/second.svg"]').waitFor();
+        assert.equal(await covers.count(), 2);
+        assert.deepEqual(await covers.evaluateAll((images) => images.map((image) => {
+            image.getAnimations()[0].currentTime = 130;
+            return Number(getComputedStyle(image).opacity);
+        })), [0.5, 0.5]);
+
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.locator('.thmr-container[data-reduce-motion="true"]').waitFor();
+        assert.equal(await covers.count(), 1);
+        assert.equal(await page.locator('.thmr-track-text > [aria-hidden="true"]').count(), 0);
+        assert.equal(await cover.evaluate((image) => getComputedStyle(image).opacity), "1");
+
+        await changeTrack({
+            title: "第三首", artist: "第三位", coverUrl: "/covers/late.svg",
+        });
+        assert.match(await cover.getAttribute("src"), /\/second\.svg$/);
+        await changeTrack({
+            title: "第四首", artist: "第四位", coverUrl: "/covers/broken.svg",
+        });
+        await page.locator('#thmr-cover-img[src$="/cover-fallback.svg"]').waitFor();
+        lateCover.resolve();
+        await page.waitForFunction(() => window.lateCoverDecoded);
+        assert.match(await cover.getAttribute("src"), /\/cover-fallback\.svg$/);
+        assert.equal(await covers.count(), 1);
+        assert.equal(await panel.evaluate((element) => element.getAnimations({ subtree: true }).length), 0);
+    } finally {
+        secondCover.resolve();
+        lateCover.resolve();
+    }
+});
+
+test("the subtitle rotates between the artist and channel listener total", async (t) => {
+    const page = await createPage(t);
+    await page.clock.install();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(blockInitialAutoplay);
+    await page.addInitScript(() => {
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+            const animation = animate.apply(this, args);
+            if (this.parentElement?.classList.contains("thmr-subtitle")) {
+                animation.pause();
+                animation.currentTime = 0;
+            }
+            return animation;
+        };
+    });
+    await serveTestStation(page, wave());
+    const statusUrl = "https://radio.yunmoan.cn/api/stations/station/status";
+    const status = {
+        current: { title: "当前曲目", artist: "当前艺术家" },
+        totals: { listeners: 42 },
+        profiles: [{ id: "128k", listeners: 9 }],
+    };
+    await page.route(statusUrl, (route) => respondJson(route, status));
+
+    await page.goto(`${origin}/early`);
+    const subtitle = page.locator("#thmr-subtitle");
+    await page.getByText("当前艺术家", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await subtitle.textContent(), "当前艺术家");
+
+    await page.clock.fastForward(5_000);
+    assert.equal(await subtitle.textContent(), "42人在听");
+    const slide = await subtitle.evaluate((element) => {
+        const outgoing = element.parentElement.querySelector('[aria-hidden="true"]');
+        return {
+            previous: outgoing.textContent,
+            outgoing: outgoing.getAnimations()[0].effect.getKeyframes().at(-1).transform,
+            incoming: element.getAnimations()[0].effect.getKeyframes()[0].transform,
+        };
+    });
+    assert.deepEqual(slide, {
+        previous: "当前艺术家",
+        outgoing: "translateY(-100%)",
+        incoming: "translateY(100%)",
+    });
+
+    status.totals.listeners = 0;
+    const refreshed = page.waitForResponse(statusUrl);
+    await page.clock.fastForward(5_000);
+    await (await refreshed).finished();
+    assert.equal(await subtitle.textContent(), "当前艺术家");
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator('.thmr-container[data-reduce-motion="true"]').waitFor();
+    await page.clock.fastForward(5_000);
+    assert.equal(await subtitle.textContent(), "0人在听");
+    assert.equal(await subtitle.evaluate((element) => element.getAnimations().length), 0);
+
+    status.totals.listeners = -1;
+    const invalid = page.waitForResponse(statusUrl);
+    await page.clock.fastForward(5_000);
+    await (await invalid).finished();
+    await page.clock.fastForward(5_000);
+    assert.equal(await subtitle.textContent(), "当前艺术家");
 });
 
 test("the selected channel, bitrate and playback preference survive reloads", async (t) => {
@@ -673,55 +937,36 @@ test(
         await serveTestStation(page, wave());
 
         await page.goto(`${origin}/early`);
+        await page.evaluate(controlAnimationFrames);
         await page.evaluate(() => {
-            const frame = {
-                pending: undefined,
-                advance() {
-                    const callback = this.pending;
-                    this.pending = undefined;
-                    callback(performance.now());
-                },
-            };
-            window.spectrumFrame = frame;
-            window.requestAnimationFrame = (callback) => {
-                frame.pending = callback;
-                return 1;
-            };
-            window.cancelAnimationFrame = () => {
-                frame.pending = undefined;
-            };
             AnalyserNode.prototype.getByteFrequencyData = (levels) => {
                 levels.fill(192);
             };
         });
         await page.getByRole("button", { name: "播放" }).click();
-        await page.waitForFunction(() => Boolean(window.spectrumFrame.pending));
 
-        const filledBeforePause = await page
-            .locator("#thmr-spectrum-canvas")
-            .evaluate((canvas) => {
-                const frame = window.spectrumFrame;
-                frame.advance();
-                const pixels = canvas
-                    .getContext("2d")
-                    .getImageData(0, 0, canvas.width, canvas.height).data;
-                // pause() 立即更新媒体状态，pause 事件稍后派发。
-                canvas.getRootNode().getElementById("thmr-radio").pause();
-                frame.advance();
-                return pixels.some((channel) => channel !== 0);
-            });
-
-        assert.equal(filledBeforePause, true);
-        await page.getByRole("button", { name: "播放" }).waitFor();
-        const hasResidualPixels = await page
-            .locator("#thmr-spectrum-canvas")
-            .evaluate((canvas) => {
-                const pixels = canvas
-                    .getContext("2d")
-                    .getImageData(0, 0, canvas.width, canvas.height).data;
-                return pixels.some((channel) => channel !== 0);
-            });
+        const canvas = await page.locator("#thmr-spectrum-canvas").elementHandle();
+        await page.waitForFunction(
+            (element) => {
+                window.animationFrames.advance();
+                return element.getContext("2d")
+                    .getImageData(0, 0, element.width, element.height).data
+                    .some((channel) => channel !== 0);
+            },
+            canvas,
+            { polling: 25 },
+        );
+        const hasResidualPixels = await canvas.evaluate((element) => {
+            // pause() 立即更新媒体状态，pause 事件稍后派发。
+            element.getRootNode().getElementById("thmr-radio").pause();
+            window.animationFrames.advance();
+            const pixels = element
+                .getContext("2d")
+                .getImageData(0, 0, element.width, element.height).data;
+            return pixels.some((channel) => channel !== 0);
+        });
         assert.equal(hasResidualPixels, false);
+        await page.getByRole("button", { name: "播放" }).waitFor();
     },
 );
 
@@ -918,6 +1163,7 @@ test(
     { timeout: 30_000 },
     async (t) => {
         const page = await createPage(t);
+        await page.clock.install();
         const requested = Promise.withResolvers();
         const sendOldStatus = Promise.withResolvers();
         const first = "https://radio.yunmoan.cn/api/stations/first/status";
@@ -960,10 +1206,16 @@ test(
             if (url === first) {
                 requested.resolve();
                 await sendOldStatus.promise;
-                return respondJson(route, { current: { title: "旧频道曲目" } });
+                return respondJson(route, {
+                    current: { title: "旧频道曲目" },
+                    totals: { listeners: 5 },
+                });
             }
             if (url.endsWith("/status"))
-                return respondJson(route, { current: { title: "新频道曲目" } });
+                return respondJson(route, {
+                    current: { title: "新频道曲目" },
+                    totals: { listeners: 12 },
+                });
             return route.abort();
         });
 
@@ -989,6 +1241,8 @@ test(
                 await page.locator("#thmr-title").textContent(),
                 "新频道曲目",
             );
+            await page.clock.fastForward(5_000);
+            assert.equal(await page.locator("#thmr-subtitle").textContent(), "12人在听");
         } finally {
             sendOldStatus.resolve();
         }

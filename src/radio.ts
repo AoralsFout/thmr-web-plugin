@@ -15,11 +15,18 @@ export interface Selection {
     readonly streamUrl: string;
 }
 
-export interface Track {
+interface Track {
     readonly title: string;
     readonly artist: string;
     readonly coverUrl: string;
 }
+
+export interface StationStatus {
+    readonly track: Track | null;
+    readonly listeners: number | null;
+}
+
+const EMPTY_STATUS: StationStatus = { track: null, listeners: null };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null;
@@ -78,13 +85,27 @@ function coverUrl(value: unknown): string {
     }
 }
 
-function readTrack(body: unknown): Track | null {
-    if (!isRecord(body) || !isRecord(body.current)) return null;
-    const { title, artist, coverUrl: cover } = body.current;
+function readTrack(current: unknown): Track | null {
+    if (!isRecord(current)) return null;
+    const { title, artist, coverUrl: cover } = current;
     return {
         title: typeof title === "string" ? title : "",
         artist: typeof artist === "string" ? artist : "",
         coverUrl: coverUrl(cover),
+    };
+}
+
+function readStatus(body: unknown): StationStatus {
+    if (!isRecord(body)) return EMPTY_STATUS;
+    const listeners = isRecord(body.totals) ? body.totals.listeners : undefined;
+    return {
+        track: readTrack(body.current),
+        listeners:
+            typeof listeners === "number" &&
+            Number.isSafeInteger(listeners) &&
+            listeners >= 0
+                ? listeners
+                : null,
     };
 }
 
@@ -112,7 +133,7 @@ async function requestJson(
     }
 }
 
-function pollTrack(stationId: string, onTrack: (track: Track | null) => void) {
+function pollStatus(stationId: string, onStatus: (status: StationStatus) => void) {
     const controller = new AbortController();
     const { signal } = controller;
     const path = `/api/stations/${encodeURIComponent(stationId)}/status`;
@@ -120,17 +141,17 @@ function pollTrack(stationId: string, onTrack: (track: Track | null) => void) {
     let first = true;
 
     async function refresh() {
-        let track: Track | null | undefined;
+        let status: StationStatus | undefined;
         try {
-            track = readTrack(await requestJson(path, signal));
+            status = readStatus(await requestJson(path, signal));
         } catch {
-            if (first) track = null;
+            if (first) status = EMPTY_STATUS;
         }
 
         if (signal.aborted) return;
         first = false;
         pending = setTimeout(refresh, STATUS_INTERVAL_MS);
-        if (track !== undefined) onTrack(track);
+        if (status) onStatus(status);
     }
 
     void refresh();
@@ -142,10 +163,10 @@ function pollTrack(stationId: string, onTrack: (track: Track | null) => void) {
 
 export function createRadio({
     onSelection,
-    onTrack,
+    onStatus,
 }: {
     onSelection: (selection: Selection, initial: boolean) => void;
-    onTrack: (track: Track | null) => void;
+    onStatus: (status: StationStatus) => void;
 }) {
     let stations: readonly Station[] = [];
     let selection: Selection | undefined;
@@ -165,8 +186,8 @@ export function createRadio({
         };
         if (station !== previousStation) {
             stopPolling?.();
-            if (previousStation) onTrack(null);
-            stopPolling = pollTrack(station.id, onTrack);
+            if (previousStation) onStatus(EMPTY_STATUS);
+            stopPolling = pollStatus(station.id, onStatus);
         }
         onSelection(selection, previousStation === undefined);
     }
@@ -189,12 +210,12 @@ export function createRadio({
         try {
             stations = readCatalog(await requestJson("/api/stations"));
         } catch {
-            onTrack(null);
+            onStatus(EMPTY_STATUS);
             return;
         }
         const [first] = stations;
         if (!first) {
-            onTrack(null);
+            onStatus(EMPTY_STATUS);
             return;
         }
         const saved = stations.find(

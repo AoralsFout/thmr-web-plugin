@@ -3,7 +3,7 @@ import { enableDrag } from "./drag.ts";
 import type { PlayerPosition } from "./drag.ts";
 import { appearanceOptions } from "./preferences.ts";
 import type { Appearance, AppearanceKey } from "./preferences.ts";
-import type { Selection, Track } from "./radio.ts";
+import type { Selection, StationStatus } from "./radio.ts";
 import styles from "./styles/style.css?inline";
 
 const ROOT_SELECTOR = "#thmr-container";
@@ -11,6 +11,181 @@ const WIDGET_HOST = Symbol.for("thmr-web-plugin.host");
 const SITE_ORIGIN = "https://thmr.yunmoan.cn";
 const FALLBACK_COVER = new URL("/assets/cover-fallback.svg", SITE_ORIGIN).href;
 const BACKGROUND = new URL("/background.png", SITE_ORIGIN).href;
+const PLAYBACK_ICON_DURATION_MS = 180;
+const COVER_FADE_MS = 260;
+const TRACK_TEXT_SLIDE_MS = 220;
+const SUBTITLE_ROTATION_MS = 5_000;
+
+function createPlaybackIcon(path: SVGPathElement) {
+    const playPath = path.getAttribute("d") ?? "";
+    const pausePath = path.dataset.pausePath ?? playPath;
+    const svgNumber = /-?\d+(?:\.\d+)?/g;
+    const pauseCoordinates = pausePath.match(svgNumber)?.map(Number) ?? [];
+    let target = 0;
+    let progress = 0;
+    let lastTime = 0;
+    let frame: number | undefined;
+
+    function draw() {
+        if (progress === 0 || progress === 1) {
+            path.setAttribute("d", progress === 0 ? playPath : pausePath);
+            return;
+        }
+
+        // 两种形状的路径命令顺序相同，可以逐个插值坐标。
+        const eased = progress * progress * (3 - 2 * progress);
+        let index = 0;
+        path.setAttribute(
+            "d",
+            playPath.replace(svgNumber, (coordinate) => {
+                const start = Number(coordinate);
+                const end = pauseCoordinates[index++] ?? start;
+                return (start + (end - start) * eased).toFixed(3);
+            }),
+        );
+    }
+
+    function advance(time: number) {
+        const step = Math.max(0, time - lastTime) / PLAYBACK_ICON_DURATION_MS;
+        lastTime = time;
+        progress = target === 1
+            ? Math.min(1, progress + step)
+            : Math.max(0, progress - step);
+        draw();
+        frame = progress === target ? undefined : requestAnimationFrame(advance);
+    }
+
+    return (playing: boolean, reduceMotion: boolean) => {
+        target = playing ? 1 : 0;
+        if (reduceMotion) {
+            if (frame !== undefined) cancelAnimationFrame(frame);
+            frame = undefined;
+            progress = target;
+            draw();
+        } else if (progress !== target && frame === undefined) {
+            lastTime = performance.now();
+            frame = requestAnimationFrame(advance);
+        }
+    };
+}
+
+function createTrackTransition() {
+    let active:
+        | { previous: HTMLElement; outgoing: Animation; incoming: Animation }
+        | undefined;
+
+    function finish() {
+        if (!active) return;
+        const { previous, outgoing, incoming } = active;
+        active = undefined;
+        incoming.onfinish = null;
+        incoming.cancel();
+        outgoing.cancel();
+        previous.remove();
+    }
+
+    function start(
+        previous: HTMLElement,
+        current: HTMLElement,
+        outgoingFrames: PropertyIndexedKeyframes,
+        incomingFrames: PropertyIndexedKeyframes,
+        duration: number,
+    ) {
+        const options: KeyframeAnimationOptions = {
+            duration,
+            easing: "ease-in-out",
+            fill: "both",
+        };
+        const outgoing = previous.animate(outgoingFrames, options);
+        const incoming = current.animate(incomingFrames, options);
+        active = { previous, outgoing, incoming };
+        incoming.onfinish = finish;
+    }
+
+    return { start, finish };
+}
+
+function createTrackText(current: HTMLElement) {
+    const transition = createTrackTransition();
+
+    function update(text: string, animate: boolean) {
+        const previousText = current.textContent;
+        if (text === previousText) return;
+        transition.finish();
+        current.textContent = text;
+        if (!animate || !previousText) return;
+
+        const previous = document.createElement("span");
+        previous.setAttribute("aria-hidden", "true");
+        previous.textContent = previousText;
+        current.after(previous);
+        transition.start(
+            previous,
+            current,
+            { transform: ["translateY(0%)", "translateY(-100%)"] },
+            { transform: ["translateY(100%)", "translateY(0%)"] },
+            TRACK_TEXT_SLIDE_MS,
+        );
+    }
+
+    return { update, finish: transition.finish };
+}
+
+function createTrackCover(
+    initial: HTMLImageElement,
+    shouldAnimate: () => boolean,
+) {
+    const transition = createTrackTransition();
+    const id = initial.id;
+    let current = initial;
+    let requestedCover = FALLBACK_COVER;
+    let latestRequest = 0;
+    initial.src = FALLBACK_COVER;
+
+    function load(image: HTMLImageElement, url: string) {
+        image.src = url;
+        return image.decode().then(() => true, () => false);
+    }
+
+    async function update(url: string) {
+        if (url === requestedCover) return;
+        requestedCover = url;
+        const request = ++latestRequest;
+        if (url === current.src && current.naturalWidth > 0) return;
+
+        const next = new Image();
+        next.alt = "";
+        next.className = "thmr-cover-img";
+        if (!(await load(next, url))) {
+            if (request !== latestRequest || url === FALLBACK_COVER) return;
+            if (!(await load(next, FALLBACK_COVER))) return;
+        }
+        if (request !== latestRequest) return;
+        const hasCurrentCover = current.naturalWidth > 0;
+        if (hasCurrentCover && next.src === current.src) return;
+
+        transition.finish();
+        const previous = current;
+        previous.removeAttribute("id");
+        next.id = id;
+        current = next;
+        if (!shouldAnimate() || !hasCurrentCover) {
+            previous.replaceWith(next);
+            return;
+        }
+
+        previous.after(next);
+        transition.start(
+            previous,
+            next,
+            { opacity: [1, 0] },
+            { opacity: [0, 1] },
+            COVER_FADE_MS,
+        );
+    }
+
+    return { update, finish: transition.finish };
+}
 
 interface Option<Value extends string> {
     value: Value;
@@ -142,19 +317,22 @@ export function mountWidget(version: string) {
     const open = element<HTMLButtonElement>("thmr-settings-btn");
     const close = element<HTMLButtonElement>("thmr-settings-close");
     const settingsOptions = element<HTMLElement>("thmr-settings-options");
-    const cover = element<HTMLImageElement>("thmr-cover-img");
-    const title = element<HTMLElement>("thmr-title");
-    const artist = element<HTMLElement>("thmr-subtitle");
+    const shouldAnimate = () => panel.dataset.reduceMotion === "false";
+    const cover = createTrackCover(
+        element<HTMLImageElement>("thmr-cover-img"),
+        shouldAnimate,
+    );
+    const title = createTrackText(element<HTMLElement>("thmr-title"));
+    const subtitle = createTrackText(element<HTMLElement>("thmr-subtitle"));
     const play = element<HTMLButtonElement>("thmr-controls-play");
+    const renderPlaybackIcon = createPlaybackIcon(
+        element<SVGPathElement>("thmr-playback-icon"),
+    );
     const mute = element<HTMLButtonElement>("thmr-controls-volume-icon");
     const volume = element<HTMLInputElement>("thmr-volume-slider");
     const volumeTrack = element<HTMLElement>("thmr-controls-volume-prog");
     const volumeValue = element<HTMLElement>("thmr-controls-volume-value");
 
-    cover.src = FALLBACK_COVER;
-    cover.addEventListener("error", () => {
-        if (cover.src !== FALLBACK_COVER) cover.src = FALLBACK_COVER;
-    });
     element<HTMLImageElement>("thmr-background-img").src = BACKGROUND;
     element("thmr-version").textContent = version;
 
@@ -185,9 +363,17 @@ export function mountWidget(version: string) {
         }
     });
 
+    function updatePlaybackIcon() {
+        renderPlaybackIcon(
+            play.dataset.playing === "true",
+            panel.dataset.reduceMotion !== "false",
+        );
+    }
+
     function renderPlaying(playing: boolean) {
         play.dataset.playing = String(playing);
         play.setAttribute("aria-label", playing ? "暂停" : "播放");
+        updatePlaybackIcon();
     }
 
     function renderVolume(value: number) {
@@ -198,18 +384,43 @@ export function mountWidget(version: string) {
         mute.setAttribute("aria-label", value === 0 ? "取消静音" : "静音");
     }
 
-    let displayedCover = FALLBACK_COVER;
+    let trackTitle = "";
+    let artistName = "";
+    let listeners: number | null = null;
+    let showingListeners = false;
+    let subtitleTimer: number | undefined;
 
-    function renderTrack(track: Track | null) {
-        const nextCover = track?.coverUrl || FALLBACK_COVER;
+    function renderSubtitle() {
+        const text =
+            showingListeners && listeners !== null
+                ? `${listeners}人在听`
+                : artistName;
+        subtitle.update(text, shouldAnimate());
+        if (listeners === null || subtitleTimer !== undefined || !host.isConnected)
+            return;
+
+        subtitleTimer = window.setTimeout(() => {
+            subtitleTimer = undefined;
+            if (!host.isConnected) return;
+            showingListeners = !showingListeners;
+            renderSubtitle();
+        }, SUBTITLE_ROTATION_MS);
+    }
+
+    function renderStatus({ track, listeners: count }: StationStatus) {
         const nextTitle = track?.title || "暂无标题";
         const nextArtist = track?.artist || "佚名";
-        if (nextCover !== displayedCover) {
-            displayedCover = nextCover;
-            cover.src = nextCover;
+        if (count === null || nextTitle !== trackTitle || nextArtist !== artistName) {
+            window.clearTimeout(subtitleTimer);
+            subtitleTimer = undefined;
+            showingListeners = false;
         }
-        if (title.textContent !== nextTitle) title.textContent = nextTitle;
-        if (artist.textContent !== nextArtist) artist.textContent = nextArtist;
+        trackTitle = nextTitle;
+        artistName = nextArtist;
+        listeners = count;
+        title.update(trackTitle, shouldAnimate());
+        renderSubtitle();
+        void cover.update(track?.coverUrl || FALLBACK_COVER);
     }
 
     function bind(actions: Actions) {
@@ -280,11 +491,17 @@ export function mountWidget(version: string) {
 
         function renderAppearance(appearance: Appearance) {
             Object.assign(panel.dataset, appearance);
+            updatePlaybackIcon();
+            if (!shouldAnimate()) {
+                cover.finish();
+                title.finish();
+                subtitle.finish();
+            }
             for (const render of renderAppearanceOptions) render(appearance);
         }
 
         return { renderSelection, renderAppearance };
     }
 
-    return { audio, canvas, bind, renderPlaying, renderVolume, renderTrack };
+    return { audio, canvas, bind, renderPlaying, renderVolume, renderStatus };
 }
