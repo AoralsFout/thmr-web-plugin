@@ -28,11 +28,7 @@ export function createPreferences(browser: Window) {
 
     function read(key: PreferenceKey) {
         try {
-            const storage = browser.localStorage;
-            return (
-                storage.getItem(STORAGE_PREFIX + key) ??
-                (key === "position" ? null : storage.getItem(key))
-            );
+            return browser.localStorage.getItem(STORAGE_PREFIX + key);
         } catch {
             return null;
         }

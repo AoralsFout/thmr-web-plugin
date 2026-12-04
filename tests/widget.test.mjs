@@ -449,9 +449,15 @@ test(
         const page = await createPage(t);
         const requests = [];
         const audio = silence();
+        await page.emulateMedia({
+            colorScheme: "light",
+            reducedMotion: "no-preference",
+        });
         await page.addInitScript(() => {
             localStorage.setItem("volume", "0");
             localStorage.setItem("theme", "dark");
+            localStorage.setItem("style", "glass");
+            localStorage.setItem("reduceMotion", "true");
         });
         await page.addInitScript(blockInitialAutoplay);
         await page.route("https://radio.yunmoan.cn/**", (route) => {
@@ -513,16 +519,16 @@ test(
         await page.addScriptTag({ url: `${origin}/thmr.js` });
         await page.addScriptTag({ url: `${origin}/thmr.js` });
         await page.getByText("北方曲目").waitFor();
-        assert.equal(await page.locator(".thmr-container").count(), 1);
+        const panel = page.locator(".thmr-container");
+        assert.equal(await panel.count(), 1);
         assert.equal(await page.locator("style#thmr-styles").count(), 1);
         assert.equal(
             await page.locator("html").getAttribute("data-theme"),
             "host",
         );
-        assert.equal(
-            await page.locator(".thmr-container").getAttribute("data-theme"),
-            "dark",
-        );
+        assert.equal(await panel.getAttribute("data-theme"), "light");
+        assert.equal(await panel.getAttribute("data-style"), "solid");
+        assert.equal(await panel.getAttribute("data-reduce-motion"), "false");
         assert.equal(
             requests.filter((path) => path === "/api/stations").length,
             1,
@@ -539,7 +545,7 @@ test(
         );
 
         const slider = page.getByRole("slider", { name: "音量" });
-        assert.equal(await slider.inputValue(), "0");
+        assert.equal(await slider.inputValue(), "0.5");
         await slider.press("End");
         await page.getByRole("button", { name: "静音", exact: true }).click();
         await page.getByRole("button", { name: "取消静音" }).click();
@@ -606,7 +612,6 @@ test(
         );
         await page.getByText("暂无标题").waitFor();
 
-        const panel = page.locator(".thmr-container");
         const { x, y } = await panel.boundingBox();
         await page.mouse.move(x + 8, y + 5);
         await page.mouse.down();
@@ -619,10 +624,7 @@ test(
         const draggedPosition = await panel.boundingBox();
 
         await page.goto(`${origin}/early`);
-        assert.equal(
-            await page.locator(".thmr-container").getAttribute("data-style"),
-            "glass",
-        );
+        assert.equal(await panel.getAttribute("data-style"), "glass");
         assert.equal(await slider.inputValue(), "1");
         assert.deepEqual(await panel.boundingBox(), draggedPosition);
     },
