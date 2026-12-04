@@ -66,18 +66,18 @@ export function createPreferences(browser: Window) {
         try {
             const value: unknown = JSON.parse(stored);
             if (value === null || typeof value !== "object") return;
-            if (!("left" in value) || !("top" in value)) return;
+            if (!("top" in value) || !("right" in value)) return;
 
-            const { left, top } = value;
+            const { top, right } = value;
             if (
-                typeof left === "number" &&
-                Number.isFinite(left) &&
-                left >= 0 &&
                 typeof top === "number" &&
                 Number.isFinite(top) &&
-                top >= 0
+                top >= 0 &&
+                typeof right === "number" &&
+                Number.isFinite(right) &&
+                right >= 0
             ) {
-                return { left, top };
+                return { top, right };
             }
         } catch {
             // 存储的坐标无法解析时使用默认位置。

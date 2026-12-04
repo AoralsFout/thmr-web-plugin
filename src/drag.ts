@@ -8,8 +8,8 @@ const KEYBOARD_DIRECTIONS = new Map<string, readonly [number, number]>([
 ]);
 
 export interface PlayerPosition {
-    left: number;
     top: number;
+    right: number;
 }
 
 export function enableDrag(
@@ -25,40 +25,38 @@ export function enableDrag(
         savePosition: (position: PlayerPosition) => void;
     },
 ) {
+    const document = panel.ownerDocument;
+    const viewport =
+        document.compatMode === "BackCompat" ? document.body : document.documentElement;
     let preferredPosition = initialPosition;
     let position: PlayerPosition | undefined;
     let gesture:
-        | { pointer: number; offsetX: number; offsetY: number; moved: boolean }
+        | { pointer: number; offsetRight: number; offsetY: number; moved: boolean }
         | undefined;
 
-    function place(left: number, top: number, snap = false) {
+    function place(top: number, right: number, snap = false) {
         const { width, height } = panel.getBoundingClientRect();
-        const rightEdge = Math.max(0, window.innerWidth - width);
-        const bottomEdge = Math.max(0, window.innerHeight - height);
-        left = Math.max(0, Math.min(rightEdge, left));
-        top = Math.max(0, Math.min(bottomEdge, top));
+        const maxTop = Math.max(0, viewport.clientHeight - height);
+        const maxRight = Math.max(0, viewport.clientWidth - width);
+        top = Math.max(0, Math.min(maxTop, top));
+        right = Math.max(0, Math.min(maxRight, right));
 
         if (snap) {
-            const nearest = Math.min(
-                left,
-                top,
-                rightEdge - left,
-                bottomEdge - top,
-            );
+            const nearest = Math.min(top, maxTop - top, maxRight - right, right);
             if (nearest <= SNAP_DISTANCE) {
                 if (nearest === top) top = 0;
-                else if (nearest === bottomEdge - top) top = bottomEdge;
-                else if (nearest === left) left = 0;
-                else left = rightEdge;
+                else if (nearest === maxTop - top) top = maxTop;
+                else if (nearest === maxRight - right) right = maxRight;
+                else right = 0;
             }
         }
 
-        const right = rightEdge - left;
-        const bottom = bottomEdge - top;
+        const left = maxRight - right;
+        const bottom = maxTop - top;
         const radius = (edgeA: number, edgeB: number) =>
             `min(var(--thmr-radius), ${Math.min(edgeA, edgeB)}px)`;
+        panel.style.setProperty("--thmr-top", `${top}px`);
         panel.style.setProperty("--thmr-right", `${right}px`);
-        panel.style.setProperty("--thmr-bottom", `${bottom}px`);
         panel.style.setProperty(
             "--thmr-corners",
             [
@@ -68,7 +66,7 @@ export function enableDrag(
                 radius(bottom, left),
             ].join(" "),
         );
-        position = { left, top };
+        position = { top, right };
         return position;
     }
 
@@ -79,7 +77,7 @@ export function enableDrag(
 
     if (preferredPosition) {
         panel.style.transitionProperty = "none";
-        place(preferredPosition.left, preferredPosition.top);
+        place(preferredPosition.top, preferredPosition.right);
         // 先应用恢复的坐标，避免浮窗从默认位置滑过来。
         panel.getBoundingClientRect();
         panel.style.removeProperty("transition-property");
@@ -100,7 +98,7 @@ export function enableDrag(
         const rect = panel.getBoundingClientRect();
         gesture = {
             pointer: event.pointerId,
-            offsetX: event.clientX - rect.left,
+            offsetRight: rect.right - event.clientX,
             offsetY: event.clientY - rect.top,
             moved: false,
         };
@@ -111,14 +109,17 @@ export function enableDrag(
         if (gesture?.pointer !== event.pointerId) return;
         gesture.moved = true;
         panel.dataset.dragging = "true";
-        place(event.clientX - gesture.offsetX, event.clientY - gesture.offsetY);
+        place(
+            event.clientY - gesture.offsetY,
+            viewport.clientWidth - event.clientX - gesture.offsetRight,
+        );
     });
 
     panel.addEventListener("lostpointercapture", (event) => {
         if (gesture?.pointer !== event.pointerId) return;
         if (gesture.moved && position) {
             delete panel.dataset.dragging;
-            commitPosition(place(position.left, position.top, true));
+            commitPosition(place(position.top, position.right, true));
         }
         gesture = undefined;
     });
@@ -128,13 +129,17 @@ export function enableDrag(
         if (!direction || gesture) return;
 
         event.preventDefault();
-        const { left, top } = position ?? panel.getBoundingClientRect();
+        const rect = panel.getBoundingClientRect();
+        const { top, right } = position ?? {
+            top: rect.top,
+            right: viewport.clientWidth - rect.right,
+        };
         const [x, y] = direction;
-        commitPosition(place(left + x * KEYBOARD_STEP, top + y * KEYBOARD_STEP));
+        commitPosition(place(top + y * KEYBOARD_STEP, right - x * KEYBOARD_STEP));
     });
 
     window.addEventListener("resize", () => {
         const target = gesture?.moved ? position : preferredPosition;
-        if (target) place(target.left, target.top);
+        if (target) place(target.top, target.right);
     });
 }

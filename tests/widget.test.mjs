@@ -83,7 +83,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
         <html>
             <head>
                 <style id="thmr-styles">
-                    body { --thmr-bottom: 4px; --thmr-right: 8px; --thmr-corners: 0; }
+                    body { --thmr-top: 4px; --thmr-right: 8px; --thmr-corners: 0; }
                     body > div { display: grid !important; font-size: 42px !important; }
                     button { margin: 12px; }
                 </style>
@@ -127,7 +127,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
                 document.getElementById("thmr-controls-pause-icon"),
             ).display,
             hostDisplay: getComputedStyle(host).display,
-            panelBottom: panel.bottom,
+            panelTop: panel.top,
             panelRight: panel.right,
             panelRadius: panel.borderRadius,
             buttonMargin: getComputedStyle(button).marginTop,
@@ -143,7 +143,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
         documentPanelPosition: "static",
         documentIconDisplay: "grid",
         hostDisplay: "contents",
-        panelBottom: "100px",
+        panelTop: "100px",
         panelRight: "0px",
         panelRadius: "12px",
         buttonMargin: "0px",
@@ -165,6 +165,7 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     const panel = page.locator("#thmr-container");
     await panel.waitFor();
     await page.evaluate(() => {
+        document.documentElement.style.overflowY = "scroll";
         const text = document.createElement("p");
         text.style.cssText = "position:fixed;inset:0;margin:0";
         text.textContent = "Host page selectable text ".repeat(200);
@@ -179,7 +180,7 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     const initial = await panel.boundingBox();
     await page.mouse.move(initial.x + 30, initial.y + 8);
     await page.mouse.down();
-    await page.mouse.move(200, initial.y - 160, { steps: 10 });
+    await page.mouse.move(200, 0, { steps: 10 });
     await page.mouse.up();
     assert.equal(await page.evaluate(() => getSelection().isCollapsed), true);
 
@@ -190,10 +191,19 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     await page.mouse.move(350, 180, { steps: 10 });
     await page.mouse.up();
     assert.equal(await panel.getAttribute("data-pointer-cancelled"), null);
-    assert.equal((await panel.boundingBox()).x, 320);
+    const final = await panel.boundingBox();
+    assert.equal(final.x, 320);
+    const saved = await page.evaluate(() => ({
+        width: document.documentElement.clientWidth,
+        position: JSON.parse(localStorage.getItem("thmr-web-plugin:position")),
+    }));
+    assert.deepEqual(saved.position, {
+        top: final.y,
+        right: saved.width - final.x - final.width,
+    });
 });
 
-test("keyboard placement survives reload and a smaller viewport", async (t) => {
+test("keyboard placement restores top and right after ignoring legacy coordinates", async (t) => {
     const page = await createPage(t);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
@@ -201,14 +211,14 @@ test("keyboard placement survives reload and a smaller viewport", async (t) => {
     );
     await page.goto(origin);
     await page.evaluate(() => {
-        localStorage.setItem("thmr-web-plugin:position", "{");
+        localStorage.setItem("thmr-web-plugin:position", '{"left":48,"top":48}');
     });
     await page.goto(`${origin}/early`);
 
     const panel = page.locator("#thmr-container");
     const initial = await panel.boundingBox();
     assert.equal(initial.x + initial.width, 800);
-    assert.equal(initial.y + initial.height, 500);
+    assert.equal(initial.y, 100);
 
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const grip = page.getByRole("button", { name: /移动窗口/ });
@@ -220,9 +230,15 @@ test("keyboard placement survives reload and a smaller viewport", async (t) => {
 
     await page.setViewportSize({ width: 500, height: 280 });
     await page.reload();
+    const narrower = await panel.boundingBox();
+    assert.equal(narrower.y, moved.y);
+    assert.equal(500 - narrower.x - narrower.width, 16);
+
+    await page.setViewportSize({ width: 390, height: 140 });
+    await page.reload();
     const clamped = await panel.boundingBox();
-    assert.equal(clamped.x + clamped.width, 500);
-    assert.equal(clamped.y + clamped.height, 280);
+    assert.equal(clamped.x, 0);
+    assert.equal(clamped.y + clamped.height, 140);
 
     await page.setViewportSize({ width: 800, height: 600 });
     await page.waitForFunction(
@@ -303,11 +319,11 @@ test(
             .boundingBox();
         await page.mouse.move(header.x + 20, header.y + 12);
         await page.mouse.down();
-        await page.mouse.move(header.x - 130, header.y - 108, { steps: 8 });
+        await page.mouse.move(header.x - 130, header.y - 38, { steps: 8 });
         await page.mouse.up();
         const moved = await panel.boundingBox();
         assert.equal(moved.x, initial.x - 150);
-        assert.equal(moved.y, initial.y - 120);
+        assert.equal(moved.y, initial.y - 50);
 
         const grip = page.getByRole("button", { name: /移动窗口/ });
         await grip.press("ArrowRight");

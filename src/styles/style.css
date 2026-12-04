@@ -51,14 +51,14 @@
 .thmr-container {
     --thmr-radius: 12px;
     --thmr-accent: rgb(198, 90, 105);
-    --thmr-bottom: 100px;
+    --thmr-top: 100px;
     --thmr-right: 0px;
     --thmr-corners: var(--thmr-radius);
 
     position: fixed;
-    bottom: var(--thmr-bottom);
+    top: var(--thmr-top);
     right: var(--thmr-right);
-    width: min(384px, 100vw);
+    width: min(384px, 100%);
     box-sizing: border-box;
     padding: 10px;
     z-index: 9999;
@@ -69,7 +69,7 @@
     backdrop-filter: blur(4px);
     font-family: "Source Han Serif SC", serif;
     transition:
-        bottom 0.1s ease-in-out,
+        top 0.1s ease-in-out,
         right 0.1s ease-in-out,
         border-radius 0.1s ease-in-out,
         backdrop-filter 0.2s ease-in-out,
