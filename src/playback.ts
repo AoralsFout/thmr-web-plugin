@@ -10,9 +10,11 @@ export function createPlayback(
     initialVolume: number,
     {
         onPlaying,
+        onPlaybackPreference,
         onVolume,
     }: {
         onPlaying: (playing: boolean) => void;
+        onPlaybackPreference: (playing: boolean) => void;
         onVolume: (volume: number) => void;
     },
 ) {
@@ -82,14 +84,16 @@ export function createPlayback(
 
     function play(fromUserGesture: boolean) {
         if (!audio.hasAttribute("src")) return;
+        onPlaybackPreference(true);
         clearFadeTimer();
         if (fromUserGesture) void activateAudio();
         void audio.play().catch(reportPlayback);
     }
 
-    function setSource(url: string) {
+    function setSource(url: string, shouldPlay: boolean) {
         audio.src = url;
-        play(navigator.userActivation?.isActive ?? false);
+        if (shouldPlay) play(navigator.userActivation?.isActive ?? false);
+        else clearFadeTimer();
     }
 
     function finishFade() {
@@ -150,8 +154,10 @@ export function createPlayback(
         if (audio.paused) {
             play(true);
         } else if (fadeTimer !== undefined) {
+            onPlaybackPreference(true);
             restoreOutput();
         } else {
+            onPlaybackPreference(false);
             fadeOut();
         }
     }

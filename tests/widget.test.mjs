@@ -367,17 +367,19 @@ function blockInitialAutoplay() {
     };
 }
 
-function serveTestStation(page, audio) {
+function serveTestStation(
+    page,
+    audio,
+    stations = [{
+        id: "station",
+        enabled: true,
+        bitrates: [{ id: "128k" }, { id: "192k" }],
+    }],
+) {
     return page.route("https://radio.yunmoan.cn/**", (route) => {
         const path = new URL(route.request().url()).pathname;
         if (path === "/api/stations") {
-            return respondJson(route, [
-                {
-                    id: "station",
-                    enabled: true,
-                    bitrates: [{ id: "128k" }, { id: "192k" }],
-                },
-            ]);
+            return respondJson(route, stations);
         }
         if (path.startsWith("/live/")) {
             return route.fulfill({
@@ -414,6 +416,123 @@ test("autoplay draws the spectrum without a user gesture", async (t) => {
         canvas,
         { timeout: 2_000 },
     );
+});
+
+test("the selected channel, bitrate and playback preference survive reloads", async (t) => {
+    const page = await createPage(t);
+    await page.addInitScript(() => {
+        const play = HTMLMediaElement.prototype.play;
+        window.playAttempts = 0;
+        HTMLMediaElement.prototype.play = function () {
+            window.playAttempts++;
+            if (sessionStorage.getItem("block-autoplay")) {
+                sessionStorage.removeItem("block-autoplay");
+                return Promise.reject(
+                    new DOMException("Autoplay blocked", "NotAllowedError"),
+                );
+            }
+            return play.call(this);
+        };
+    });
+    await serveTestStation(page, wave(), [
+        { id: "first", enabled: true, bitrates: [{ id: "128k" }] },
+        {
+            id: "other",
+            enabled: true,
+            bitrates: [{ id: "128k" }, { id: "192k" }],
+        },
+    ]);
+
+    const pause = page.getByRole("button", { name: "暂停", exact: true });
+    const play = page.getByRole("button", { name: "播放", exact: true });
+    const settings = page.getByRole("button", { name: "设置", exact: true });
+    const close = page.getByRole("button", { name: "关闭设置" });
+    const channels = page.getByRole("group", { name: "频道" });
+    const bitrates = page.getByRole("group", { name: "码率" });
+    const selectedSource = page.locator('#thmr-radio[src$="/other/192k"]');
+    const savedPlaying = () => page.evaluate(() =>
+        localStorage.getItem("thmr-web-plugin:playing"),
+    );
+
+    await page.goto(`${origin}/early`);
+    await pause.waitFor();
+    await settings.click();
+    await channels.getByRole("button", { name: "other" }).click();
+    await bitrates.getByRole("button", { name: "192k" }).click();
+    await close.click();
+    await pause.click();
+    assert.equal(await savedPlaying(), "false");
+
+    await page.reload();
+    await selectedSource.waitFor({ state: "attached" });
+    assert.equal(await selectedSource.evaluate((audio) => audio.paused), true);
+    assert.equal(await page.evaluate(() => window.playAttempts), 0);
+    await settings.click();
+    assert.equal(
+        await channels.getByRole("button", { pressed: true }).textContent(),
+        "other",
+    );
+    assert.equal(
+        await bitrates.getByRole("button", { pressed: true }).textContent(),
+        "192k",
+    );
+    await close.click();
+    await play.click();
+    await pause.waitFor();
+    assert.equal(await savedPlaying(), "true");
+
+    await page.evaluate(() => sessionStorage.setItem("block-autoplay", "1"));
+    await page.reload();
+    await selectedSource.waitFor({ state: "attached" });
+    assert.equal(await selectedSource.evaluate((audio) => audio.paused), true);
+    assert.equal(await page.evaluate(() => window.playAttempts), 1);
+    assert.equal(await savedPlaying(), "true");
+
+    await page.reload();
+    await selectedSource.waitFor({ state: "attached" });
+    await pause.waitFor();
+    assert.equal(await page.evaluate(() => window.playAttempts), 1);
+});
+
+test("saved selections fall back to available options after catalog changes", async (t) => {
+    const page = await createPage(t);
+    await page.addInitScript(() => {
+        if (sessionStorage.getItem("seeded")) return;
+        sessionStorage.setItem("seeded", "1");
+        localStorage.setItem("thmr-web-plugin:playing", "false");
+        localStorage.setItem("thmr-web-plugin:selection", JSON.stringify({
+            stationId: "saved",
+            profileId: "removed",
+        }));
+    });
+    const first = { id: "first", enabled: true, bitrates: [{ id: "128k" }] };
+    const saved = { id: "saved", enabled: true, bitrates: [{ id: "96k" }] };
+    let catalog = [first, saved];
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, catalog),
+    );
+    await page.route("https://radio.yunmoan.cn/api/stations/*/status", (route) =>
+        respondJson(route, { current: null }),
+    );
+
+    await page.goto(`${origin}/early`);
+    await page.locator('#thmr-radio[src$="/saved/96k"]').waitFor({ state: "attached" });
+    catalog = [];
+    await page.reload();
+    await page.getByText("暂无标题").waitFor();
+    assert.equal(await page.locator("#thmr-radio").getAttribute("src"), null);
+    assert.deepEqual(
+        await page.evaluate(() =>
+            JSON.parse(localStorage.getItem("thmr-web-plugin:selection")),
+        ),
+        { stationId: "saved", profileId: "96k" },
+    );
+
+    catalog = [first];
+    await page.reload();
+    const fallback = page.locator('#thmr-radio[src$="/first/128k"]');
+    await fallback.waitFor({ state: "attached" });
+    assert.equal(await fallback.evaluate((audio) => audio.paused), true);
 });
 
 for (const useWebAudio of [true, false]) {
@@ -505,6 +624,10 @@ for (const useWebAudio of [true, false]) {
                 (window.fadeGain?.value ?? audio.volume) === level,
             { audio: media, time: resumedAt, level: initial },
             { timeout: 2_000 },
+        );
+        assert.equal(
+            await page.evaluate(() => localStorage.getItem("thmr-web-plugin:playing")),
+            "true",
         );
 
         await media.evaluate((audio) => {

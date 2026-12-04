@@ -144,7 +144,7 @@ export function createRadio({
     onSelection,
     onTrack,
 }: {
-    onSelection: (selection: Selection) => void;
+    onSelection: (selection: Selection, initial: boolean) => void;
     onTrack: (track: Track | null) => void;
 }) {
     let stations: readonly Station[] = [];
@@ -168,7 +168,7 @@ export function createRadio({
             if (previousStation) onTrack(null);
             stopPolling = pollTrack(station.id, onTrack);
         }
-        onSelection(selection);
+        onSelection(selection, previousStation === undefined);
     }
 
     function selectStation(id: string) {
@@ -185,7 +185,7 @@ export function createRadio({
             select(selection.station, id);
     }
 
-    async function load() {
+    async function load(preferred?: { stationId: string; profileId: string }) {
         try {
             stations = readCatalog(await requestJson("/api/stations"));
         } catch {
@@ -193,8 +193,16 @@ export function createRadio({
             return;
         }
         const [first] = stations;
-        if (first) selectStation(first.id);
-        else onTrack(null);
+        if (!first) {
+            onTrack(null);
+            return;
+        }
+        const saved = stations.find(
+            (station) => station.id === preferred?.stationId,
+        );
+        const station = saved ?? first;
+        const profile = saved?.profiles.find((id) => id === preferred?.profileId);
+        select(station, profile ?? station.profiles[0]);
     }
 
     return { load, selectStation, selectProfile };

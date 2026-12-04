@@ -20,7 +20,12 @@ export type Appearance = {
     >;
 };
 
-type PreferenceKey = AppearanceKey | "volume" | "position";
+type PreferenceKey =
+    | AppearanceKey
+    | "volume"
+    | "position"
+    | "selection"
+    | "playing";
 
 export function createPreferences(browser: Window) {
     const dark = browser.matchMedia("(prefers-color-scheme: dark)");
@@ -79,6 +84,26 @@ export function createPreferences(browser: Window) {
         }
     }
 
+    function readSelection(stored: string | null) {
+        if (stored === null) return;
+        try {
+            const value: unknown = JSON.parse(stored);
+            if (!value || typeof value !== "object") return;
+            if (!("stationId" in value) || !("profileId" in value)) return;
+            const { stationId, profileId } = value;
+            if (
+                typeof stationId === "string" &&
+                stationId &&
+                typeof profileId === "string" &&
+                profileId
+            ) {
+                return { stationId, profileId };
+            }
+        } catch {
+            // 存储的选台信息无法解析时使用默认频道和码率。
+        }
+    }
+
     const overrides: Partial<Appearance> = {
         theme: readChoice("theme"),
         style: readChoice("style"),
@@ -89,6 +114,8 @@ export function createPreferences(browser: Window) {
     const initialVolume =
         parsedVolume >= 0 && parsedVolume <= 1 ? parsedVolume : DEFAULT_VOLUME;
     let savedVolume = initialVolume;
+    let savedSelection = read("selection");
+    let savedPlaying = read("playing");
 
     function appearance(): Appearance {
         return {
@@ -124,6 +151,20 @@ export function createPreferences(browser: Window) {
         onSystemChange,
         initialVolume,
         saveVolume,
+        initialSelection: readSelection(savedSelection),
+        saveSelection(stationId: string, profileId: string) {
+            const value = JSON.stringify({ stationId, profileId });
+            if (value === savedSelection) return;
+            savedSelection = value;
+            write("selection", value);
+        },
+        initialPlaying: savedPlaying !== "false",
+        savePlaying(playing: boolean) {
+            const value = String(playing);
+            if (value === savedPlaying) return;
+            savedPlaying = value;
+            write("playing", value);
+        },
         initialPosition: readPosition(),
         savePosition(position: PlayerPosition) {
             write("position", JSON.stringify(position));

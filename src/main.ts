@@ -16,6 +16,7 @@ function start() {
         preferences.initialVolume,
         {
             onPlaying: widget.renderPlaying,
+            onPlaybackPreference: preferences.savePlaying,
             onVolume(volume) {
                 widget.renderVolume(volume);
                 preferences.saveVolume(volume);
@@ -23,9 +24,13 @@ function start() {
         },
     );
     const radio = createRadio({
-        onSelection(selection) {
+        onSelection(selection, initial) {
             view.renderSelection(selection);
-            playback.setSource(selection.streamUrl);
+            preferences.saveSelection(selection.station.id, selection.profileId);
+            playback.setSource(
+                selection.streamUrl,
+                !initial || preferences.initialPlaying,
+            );
         },
         onTrack: widget.renderTrack,
     });
@@ -52,7 +57,7 @@ function start() {
 
     preferences.onSystemChange(renderAppearance);
     renderAppearance();
-    void radio.load();
+    void radio.load(preferences.initialSelection);
 }
 
 if (document.readyState === "loading") {
