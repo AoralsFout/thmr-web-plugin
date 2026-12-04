@@ -7,7 +7,6 @@ export function createSpectrum(
     canvas: HTMLCanvasElement,
 ) {
     const drawing = canvas.getContext("2d");
-    let context: AudioContext | undefined;
     let analyser: AnalyserNode | undefined;
     let data: Uint8Array<ArrayBuffer> | undefined;
     let frame: number | undefined;
@@ -74,32 +73,17 @@ export function createSpectrum(
         }
     }
 
-    async function activate() {
-        if (!drawing || reducedMotion || typeof AudioContext === "undefined")
-            return;
-        try {
-            context ??= new AudioContext();
-            await context.resume();
-            if (!analyser) {
-                const node = context.createAnalyser();
-                node.fftSize = FFT_SIZE;
-                node.connect(context.destination);
-                context.createMediaElementSource(audio).connect(node);
-                analyser = node;
-                data = new Uint8Array(analyser.frequencyBinCount);
-            }
-            update();
-        } catch {
-            // 音频分析不可用时，浏览器仍可正常播放。
-        }
+    function setAnalyser(node: AnalyserNode) {
+        node.fftSize = FFT_SIZE;
+        analyser = node;
+        data = new Uint8Array(node.frequencyBinCount);
+        update();
     }
 
     function setReducedMotion(value: boolean) {
         reducedMotion = value;
         update();
-        if (!value && !audio.paused && navigator.userActivation?.isActive)
-            void activate();
     }
 
-    return { activate, setReducedMotion, update };
+    return { setAnalyser, setReducedMotion, update };
 }

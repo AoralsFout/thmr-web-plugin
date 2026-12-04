@@ -36,6 +36,7 @@ before(async () => {
     origin = await listenOnLoopback(server);
     browser = await chromium.launch({
         executablePath: process.env.THMR_CHROMIUM_EXECUTABLE,
+        args: ["--autoplay-policy=no-user-gesture-required"],
     });
 });
 
@@ -327,9 +328,15 @@ test(
     },
 );
 
-function silence() {
+function wave(frequency = 0) {
     const sampleRate = 8000;
     const samples = Buffer.alloc(sampleRate * 10, 128);
+    if (frequency) {
+        for (let index = 0; index < samples.length; index++) {
+            const phase = (2 * Math.PI * frequency * index) / sampleRate;
+            samples[index] = Math.round(128 + 100 * Math.sin(phase));
+        }
+    }
     const header = Buffer.alloc(44);
     header.write("RIFF");
     header.writeUInt32LE(samples.length + 36, 4);
@@ -360,6 +367,154 @@ function blockInitialAutoplay() {
     };
 }
 
+function serveTestStation(page, audio) {
+    return page.route("https://radio.yunmoan.cn/**", (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === "/api/stations") {
+            return respondJson(route, [
+                {
+                    id: "station",
+                    enabled: true,
+                    bitrates: [{ id: "128k" }, { id: "192k" }],
+                },
+            ]);
+        }
+        if (path.startsWith("/live/")) {
+            return route.fulfill({
+                body: audio,
+                contentType: "audio/wav",
+                headers: cors,
+            });
+        }
+        return respondJson(route, { current: null });
+    });
+}
+
+test("autoplay draws the spectrum without a user gesture", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => {
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+            window.playHadUserActivation = navigator.userActivation.isActive;
+            return play.call(this);
+        };
+    });
+    await serveTestStation(page, wave(440));
+
+    await page.goto(`${origin}/early`);
+    await page.getByRole("button", { name: "暂停" }).waitFor();
+    assert.equal(await page.evaluate(() => window.playHadUserActivation), false);
+    const canvas = await page.locator("#thmr-spectrum-canvas").elementHandle();
+    await page.waitForFunction(
+        (element) =>
+            element.getContext("2d")
+                .getImageData(0, 0, element.width, element.height).data
+                .some((channel) => channel !== 0),
+        canvas,
+        { timeout: 2_000 },
+    );
+});
+
+for (const useWebAudio of [true, false]) {
+    const mode = useWebAudio ? "Web Audio" : "native audio";
+    test(`pause fades ${mode} and preserves the selected volume`, async (t) => {
+        const page = await createPage(t);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.addInitScript((enabled) => {
+            localStorage.setItem("thmr-web-plugin:volume", "0.6");
+            if (!enabled) {
+                window.AudioContext = undefined;
+                return;
+            }
+            const createGain = AudioContext.prototype.createGain;
+            AudioContext.prototype.createGain = function () {
+                const node = createGain.call(this);
+                window.fadeGain = node.gain;
+                return node;
+            };
+        }, useWebAudio);
+        await serveTestStation(page, wave(440));
+        await page.goto(`${origin}/early`);
+        const media = await page.locator("#thmr-radio").elementHandle();
+        await page.waitForFunction(
+            (audio) => audio.currentTime > 0,
+            media,
+            { timeout: 2_000 },
+        );
+
+        const fade = await media.evaluate((audio) => {
+            const button = audio.getRootNode().getElementById("thmr-controls-play");
+            const output = () => window.fadeGain?.value ?? audio.volume;
+            const initial = output();
+            let fadedWhilePlaying = false;
+            button.click();
+            const pausedImmediately = audio.paused;
+
+            return new Promise((resolve) => {
+                function sample() {
+                    if (audio.paused) {
+                        resolve({
+                            initial,
+                            pausedImmediately,
+                            fadedWhilePlaying,
+                            after: output(),
+                        });
+                        return;
+                    }
+                    const value = output();
+                    fadedWhilePlaying ||= value > 0 && value < initial;
+                    setTimeout(sample, 20);
+                }
+                sample();
+            });
+        });
+        const initial = useWebAudio ? 1 : 0.6;
+        assert.deepEqual(fade, {
+            initial,
+            pausedImmediately: false,
+            fadedWhilePlaying: true,
+            after: initial,
+        });
+        assert.equal(
+            await page.getByRole("slider", { name: "音量" }).inputValue(),
+            "0.6",
+        );
+        assert.equal(
+            await page.evaluate(() => localStorage.getItem("thmr-web-plugin:volume")),
+            "0.6",
+        );
+
+        await page.getByRole("button", { name: "播放", exact: true }).click();
+        const resumedAt = await media.evaluate((audio) => {
+            const button = audio.getRootNode().getElementById("thmr-controls-play");
+            button.click();
+            button.click();
+            return audio.currentTime;
+        });
+        await page.waitForFunction(
+            ({ audio, time }) => audio.currentTime > time + 0.35 && !audio.paused,
+            { audio: media, time: resumedAt },
+            { timeout: 2_000 },
+        );
+
+        await media.evaluate((audio) => {
+            const root = audio.getRootNode();
+            root.getElementById("thmr-controls-play").click();
+            root.getElementById("thmr-settings-btn").click();
+            [...root.querySelectorAll(".thmr-settings-slide-option")]
+                .find((option) => option.textContent === "192k")
+                .click();
+        });
+        await page.waitForFunction(
+            (audio) =>
+                audio.currentSrc.endsWith("/192k") && audio.currentTime > 0.35 && !audio.paused,
+            media,
+            { timeout: 2_000 },
+        );
+    });
+}
+
 test(
     "the spectrum clears when a frame runs before the pause event",
     { timeout: 30_000 },
@@ -367,27 +522,7 @@ test(
         const page = await createPage(t);
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await page.addInitScript(blockInitialAutoplay);
-        const audio = silence();
-        await page.route("https://radio.yunmoan.cn/**", (route) => {
-            const path = new URL(route.request().url()).pathname;
-            if (path === "/api/stations") {
-                return respondJson(route, [
-                    {
-                        id: "station",
-                        enabled: true,
-                        bitrates: [{ id: "128k" }],
-                    },
-                ]);
-            }
-            if (path.startsWith("/live/")) {
-                return route.fulfill({
-                    body: audio,
-                    contentType: "audio/wav",
-                    headers: cors,
-                });
-            }
-            return respondJson(route, { current: null });
-        });
+        await serveTestStation(page, wave());
 
         await page.goto(`${origin}/early`);
         await page.evaluate(() => {
@@ -448,7 +583,7 @@ test(
     async (t) => {
         const page = await createPage(t);
         const requests = [];
-        const audio = silence();
+        const audio = wave();
         await page.emulateMedia({
             colorScheme: "light",
             reducedMotion: "no-preference",
