@@ -30,6 +30,8 @@ function start() {
         onTrack: widget.renderTrack,
     });
     const view = widget.bind({
+        initialPosition: preferences.initialPosition,
+        savePosition: preferences.savePosition,
         togglePlayback: playback.togglePlayback,
         setVolume: playback.setVolume,
         toggleMute: playback.toggleMute,

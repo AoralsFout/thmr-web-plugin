@@ -1,3 +1,5 @@
+import type { PlayerPosition } from "./drag.ts";
+
 const STORAGE_PREFIX = "thmr-web-plugin:";
 const DEFAULT_VOLUME = 0.5;
 
@@ -18,26 +20,29 @@ export type Appearance = {
     >;
 };
 
+type PreferenceKey = AppearanceKey | "volume" | "position";
+
 export function createPreferences(browser: Window) {
     const dark = browser.matchMedia("(prefers-color-scheme: dark)");
     const motion = browser.matchMedia("(prefers-reduced-motion: reduce)");
 
-    function read(key: AppearanceKey | "volume") {
+    function read(key: PreferenceKey) {
         try {
             const storage = browser.localStorage;
             return (
-                storage.getItem(STORAGE_PREFIX + key) ?? storage.getItem(key)
+                storage.getItem(STORAGE_PREFIX + key) ??
+                (key === "position" ? null : storage.getItem(key))
             );
         } catch {
             return null;
         }
     }
 
-    function write(key: AppearanceKey | "volume", value: string) {
+    function write(key: PreferenceKey, value: string) {
         try {
             browser.localStorage.setItem(STORAGE_PREFIX + key, value);
         } catch {
-            // Browser policy may disable persistence while the player is still usable.
+            // 浏览器可能禁用存储，播放器仍可使用。
         }
     }
 
@@ -50,6 +55,31 @@ export function createPreferences(browser: Window) {
             Object.hasOwn(appearanceOptions[key].values, value)
         ) {
             return value as Appearance[Key];
+        }
+    }
+
+    function readPosition(): PlayerPosition | undefined {
+        const stored = read("position");
+        if (stored === null) return;
+
+        try {
+            const value: unknown = JSON.parse(stored);
+            if (value === null || typeof value !== "object") return;
+            if (!("left" in value) || !("top" in value)) return;
+
+            const { left, top } = value;
+            if (
+                typeof left === "number" &&
+                Number.isFinite(left) &&
+                left >= 0 &&
+                typeof top === "number" &&
+                Number.isFinite(top) &&
+                top >= 0
+            ) {
+                return { left, top };
+            }
+        } catch {
+            // 存储的坐标无法解析时使用默认位置。
         }
     }
 
@@ -98,5 +128,9 @@ export function createPreferences(browser: Window) {
         onSystemChange,
         initialVolume,
         saveVolume,
+        initialPosition: readPosition(),
+        savePosition(position: PlayerPosition) {
+            write("position", JSON.stringify(position));
+        },
     };
 }

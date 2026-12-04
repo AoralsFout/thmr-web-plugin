@@ -17,7 +17,7 @@ const imports = {
     ],
     "playback.ts": ["spectrum.ts"],
     "drag.ts": [],
-    "preferences.ts": [],
+    "preferences.ts": ["drag.ts"],
     "radio.ts": [],
     "spectrum.ts": [],
     "vite-env.d.ts": [],
@@ -57,6 +57,9 @@ test("production modules follow the declared dependency directions", () => {
                     typeOnly,
                     "The widget can use radio types and receives radio behavior from main.ts",
                 );
+            }
+            if (file === "preferences.ts" && target === "drag.ts") {
+                assert.ok(typeOnly, "Preferences only use the position type");
             }
         }
 

@@ -7,12 +7,26 @@ const KEYBOARD_DIRECTIONS = new Map<string, readonly [number, number]>([
     ["ArrowDown", [0, 1]],
 ]);
 
+export interface PlayerPosition {
+    left: number;
+    top: number;
+}
+
 export function enableDrag(
     panel: HTMLElement,
     grip: HTMLButtonElement,
-    canStart: (target: Element) => boolean,
+    {
+        canStart,
+        initialPosition,
+        savePosition,
+    }: {
+        canStart: (target: Element) => boolean;
+        initialPosition: PlayerPosition | undefined;
+        savePosition: (position: PlayerPosition) => void;
+    },
 ) {
-    let position: { left: number; top: number } | undefined;
+    let preferredPosition = initialPosition;
+    let position: PlayerPosition | undefined;
     let gesture:
         | { pointer: number; offsetX: number; offsetY: number; moved: boolean }
         | undefined;
@@ -55,6 +69,20 @@ export function enableDrag(
             ].join(" "),
         );
         position = { left, top };
+        return position;
+    }
+
+    function commitPosition(next: PlayerPosition) {
+        preferredPosition = next;
+        savePosition(next);
+    }
+
+    if (preferredPosition) {
+        panel.style.transitionProperty = "none";
+        place(preferredPosition.left, preferredPosition.top);
+        // 先应用恢复的坐标，避免浮窗从默认位置滑过来。
+        panel.getBoundingClientRect();
+        panel.style.removeProperty("transition-property");
     }
 
     panel.addEventListener("pointerdown", (event) => {
@@ -90,7 +118,7 @@ export function enableDrag(
         if (gesture?.pointer !== event.pointerId) return;
         if (gesture.moved && position) {
             delete panel.dataset.dragging;
-            place(position.left, position.top, true);
+            commitPosition(place(position.left, position.top, true));
         }
         gesture = undefined;
     });
@@ -102,10 +130,11 @@ export function enableDrag(
         event.preventDefault();
         const { left, top } = position ?? panel.getBoundingClientRect();
         const [x, y] = direction;
-        place(left + x * KEYBOARD_STEP, top + y * KEYBOARD_STEP);
+        commitPosition(place(left + x * KEYBOARD_STEP, top + y * KEYBOARD_STEP));
     });
 
     window.addEventListener("resize", () => {
-        if (position) place(position.left, position.top);
+        const target = gesture?.moved ? position : preferredPosition;
+        if (target) place(target.left, target.top);
     });
 }

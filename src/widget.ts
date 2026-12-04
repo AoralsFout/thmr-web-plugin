@@ -1,5 +1,6 @@
 import template from "./html/index.html?raw";
 import { enableDrag } from "./drag.ts";
+import type { PlayerPosition } from "./drag.ts";
 import { appearanceOptions } from "./preferences.ts";
 import type { Appearance, AppearanceKey } from "./preferences.ts";
 import type { Selection, Track } from "./radio.ts";
@@ -102,6 +103,8 @@ function bindAppearanceGroup<Key extends AppearanceKey>(
 }
 
 interface Actions {
+    initialPosition: PlayerPosition | undefined;
+    savePosition: (position: PlayerPosition) => void;
     togglePlayback: () => void;
     setVolume: (value: number) => void;
     toggleMute: () => void;
@@ -166,12 +169,6 @@ export function mountWidget(version: string) {
     document.body.append(host);
     page[WIDGET_HOST] = host;
 
-    enableDrag(panel, grip, (target) => {
-        if (!settings.inert && !settingsHeader.contains(target)) return false;
-        const control = target.closest("button, a, input");
-        return !control || control === grip;
-    });
-
     function setSettingsOpen(isOpen: boolean) {
         open.setAttribute("aria-expanded", String(isOpen));
         main.inert = isOpen;
@@ -216,6 +213,17 @@ export function mountWidget(version: string) {
     }
 
     function bind(actions: Actions) {
+        enableDrag(panel, grip, {
+            initialPosition: actions.initialPosition,
+            savePosition: actions.savePosition,
+            canStart(target) {
+                if (!settings.inert && !settingsHeader.contains(target)) {
+                    return false;
+                }
+                const control = target.closest("button, a, input");
+                return !control || control === grip;
+            },
+        });
         play.addEventListener("click", actions.togglePlayback);
         mute.addEventListener("click", actions.toggleMute);
         mute.addEventListener(

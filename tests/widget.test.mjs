@@ -192,6 +192,49 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     assert.equal((await panel.boundingBox()).x, 320);
 });
 
+test("keyboard placement survives reload and a smaller viewport", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    await page.goto(origin);
+    await page.evaluate(() => {
+        localStorage.setItem("thmr-web-plugin:position", "{");
+    });
+    await page.goto(`${origin}/early`);
+
+    const panel = page.locator("#thmr-container");
+    const initial = await panel.boundingBox();
+    assert.equal(initial.x + initial.width, 800);
+    assert.equal(initial.y + initial.height, 500);
+
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const grip = page.getByRole("button", { name: /移动窗口/ });
+    await grip.press("ArrowLeft");
+    await grip.press("ArrowUp");
+    const moved = await panel.boundingBox();
+    assert.equal(moved.x, initial.x - 16);
+    assert.equal(moved.y, initial.y - 16);
+
+    await page.setViewportSize({ width: 500, height: 280 });
+    await page.reload();
+    const clamped = await panel.boundingBox();
+    assert.equal(clamped.x + clamped.width, 500);
+    assert.equal(clamped.y + clamped.height, 280);
+
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.waitForFunction(
+        ([element, x, y]) => {
+            const rect = element.getBoundingClientRect();
+            return rect.x === x && rect.y === y;
+        },
+        [await panel.elementHandle(), moved.x, moved.y],
+    );
+    await page.reload();
+    assert.deepEqual(await panel.boundingBox(), moved);
+});
+
 test(
     "settings keeps list scrolling separate from moving the panel",
     { timeout: 30_000 },
@@ -573,6 +616,7 @@ test(
             (element) => element.getBoundingClientRect().left === 0,
             await panel.elementHandle(),
         );
+        const draggedPosition = await panel.boundingBox();
 
         await page.goto(`${origin}/early`);
         assert.equal(
@@ -580,6 +624,7 @@ test(
             "glass",
         );
         assert.equal(await slider.inputValue(), "1");
+        assert.deepEqual(await panel.boundingBox(), draggedPosition);
     },
 );
 
@@ -696,6 +741,9 @@ test(
         await page.emulateMedia({ colorScheme: "dark" });
         await page.locator('.thmr-container[data-theme="dark"]').waitFor();
         await page.getByRole("button", { name: "设置", exact: true }).click();
+        const { x } = await panel.boundingBox();
+        await page.getByRole("button", { name: /移动窗口/ }).press("ArrowLeft");
+        assert.equal((await panel.boundingBox()).x, x - 16);
         await page.getByRole("button", { name: "亮" }).click();
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await page
