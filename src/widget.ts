@@ -12,6 +12,8 @@ const SITE_ORIGIN = "https://thmr.yunmoan.cn";
 const FALLBACK_COVER = new URL("/assets/cover-fallback.svg", SITE_ORIGIN).href;
 const BACKGROUND = new URL("/background.png", SITE_ORIGIN).href;
 const PLAYBACK_ICON_DURATION_MS = 180;
+const PANEL_LIFT_SPRING = { decay: 9, frequency: 20, liftSpeed: 1.4 };
+const GLASS_EDGE_SPRING = { decay: 8, frequency: 16, liftSpeed: 1.15 };
 const COVER_FADE_MS = 260;
 const TRACK_TEXT_SLIDE_MS = 220;
 const SUBTITLE_ROTATION_MS = 5_000;
@@ -66,6 +68,88 @@ function createPlaybackIcon(path: SVGPathElement) {
             lastTime = performance.now();
             frame = requestAnimationFrame(advance);
         }
+    };
+}
+
+function createLiftSpring(
+    draw: (progress: number) => void,
+    spring: typeof PANEL_LIFT_SPRING,
+) {
+    let progress = 0;
+    let velocity = 0;
+    let target = 0;
+    let lastTime = 0;
+    let frame: number | undefined;
+
+    function advance(time: number) {
+        const elapsed = Math.max(0, time - lastTime) / 1_000;
+        lastTime = time;
+        const speed = target === 1 ? spring.liftSpeed : 1;
+        const decay = spring.decay * speed;
+        const frequency = spring.frequency * speed;
+        const offset = progress - target;
+        // 用欠阻尼弹簧的解析解更新偏移和速度，逐帧间隔变化时也能稳定回弹。
+        const sineWeight = (velocity + decay * offset) / frequency;
+        const cosine = Math.cos(frequency * elapsed);
+        const sine = Math.sin(frequency * elapsed);
+        const envelope = Math.exp(-decay * elapsed);
+        const oscillation = offset * cosine + sineWeight * sine;
+        const oscillationVelocity = frequency * (sineWeight * cosine - offset * sine);
+        progress = target + envelope * oscillation;
+        velocity = envelope * (oscillationVelocity - decay * oscillation);
+
+        if (Math.abs(progress - target) < 0.005 && Math.abs(velocity) < 0.08) {
+            progress = target;
+            velocity = 0;
+            frame = undefined;
+        } else {
+            frame = requestAnimationFrame(advance);
+        }
+        draw(progress);
+    }
+
+    return (lifted: boolean, animate: boolean) => {
+        const next = lifted ? 1 : 0;
+        if (animate && next === target) return;
+        target = next;
+        if (!animate) {
+            if (frame !== undefined) cancelAnimationFrame(frame);
+            frame = undefined;
+            velocity = 0;
+            if (progress !== target) {
+                progress = target;
+                draw(progress);
+            }
+            return;
+        }
+
+        // 换方向时沿用上一帧的强度和速度。
+        lastTime = performance.now();
+        frame ??= requestAnimationFrame(advance);
+    };
+}
+
+function createGlassEdge(curve: SVGComponentTransferFunctionElement, liftedStops: number[]) {
+    const source = curve.getAttribute("tableValues") ?? "";
+    const restingStops = source.trim().split(/\s+/);
+    const edgeStops = liftedStops.map((lifted, index) => {
+        const resting = Number(restingStops[index]);
+        return { resting, delta: lifted - resting };
+    });
+
+    return (progress: number) => {
+        if (progress === 0) {
+            curve.setAttribute("tableValues", source);
+            return;
+        }
+        const stops = restingStops.slice();
+        // 对称调整采样表两端，让拖动反馈集中在边缘。
+        for (const [index, { resting, delta }] of edgeStops.entries()) {
+            const value = Math.max(0, resting + delta * progress);
+            stops[index] = value.toFixed(4);
+            stops[stops.length - index - 1] = (1 - value).toFixed(4);
+        }
+        curve.setAttribute("tableValues", stops.join(" "));
     };
 }
 
@@ -318,6 +402,23 @@ export function mountWidget(version: string) {
     const close = element<HTMLButtonElement>("thmr-settings-close");
     const settingsOptions = element<HTMLElement>("thmr-settings-options");
     const shouldAnimate = () => panel.dataset.reduceMotion === "false";
+    const renderPanelLift = createLiftSpring(
+        (progress) => panel.style.setProperty("--thmr-lift", String(progress)),
+        PANEL_LIFT_SPRING,
+    );
+    const drawHorizontalGlassEdge = createGlassEdge(
+        element<SVGFEFuncRElement>("thmr-glass-edge-x"),
+        [0.02, 0.105, 0.28],
+    );
+    const drawVerticalGlassEdge = createGlassEdge(
+        element<SVGFEFuncGElement>("thmr-glass-edge-y"),
+        [0.165, 0.315, 0.427],
+    );
+    const renderGlassLift = createLiftSpring((progress) => {
+        drawHorizontalGlassEdge(progress);
+        drawVerticalGlassEdge(progress);
+        panel.style.setProperty("--thmr-glass-lift", String(progress));
+    }, GLASS_EDGE_SPRING);
     const cover = createTrackCover(
         element<HTMLImageElement>("thmr-cover-img"),
         shouldAnimate,
@@ -368,6 +469,14 @@ export function mountWidget(version: string) {
             play.dataset.playing === "true",
             panel.dataset.reduceMotion !== "false",
         );
+    }
+
+    function updatePanelMotion() {
+        const lifted = panel.hasAttribute("data-dragging");
+        const animate = shouldAnimate();
+        const glass = panel.dataset.style === "glass";
+        renderPanelLift(lifted, animate);
+        renderGlassLift(glass && lifted, glass && animate);
     }
 
     function renderPlaying(playing: boolean) {
@@ -426,6 +535,7 @@ export function mountWidget(version: string) {
     function bind(actions: Actions) {
         enableDrag(panel, grip, {
             initialPosition: actions.initialPosition,
+            onDraggingChange: updatePanelMotion,
             savePosition: actions.savePosition,
             canStart(target) {
                 if (!settings.inert && !settingsHeader.contains(target)) {
@@ -492,6 +602,7 @@ export function mountWidget(version: string) {
         function renderAppearance(appearance: Appearance) {
             Object.assign(panel.dataset, appearance);
             updatePlaybackIcon();
+            updatePanelMotion();
             if (!shouldAnimate()) {
                 cover.finish();
                 title.finish();

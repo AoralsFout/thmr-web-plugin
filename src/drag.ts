@@ -18,10 +18,12 @@ export function enableDrag(
     {
         canStart,
         initialPosition,
+        onDraggingChange,
         savePosition,
     }: {
         canStart: (target: Element) => boolean;
         initialPosition: PlayerPosition | undefined;
+        onDraggingChange: () => void;
         savePosition: (position: PlayerPosition) => void;
     },
 ) {
@@ -34,8 +36,31 @@ export function enableDrag(
         | { pointer: number; offsetRight: number; offsetY: number; moved: boolean }
         | undefined;
 
+    function layoutPosition(): PlayerPosition {
+        const style = getComputedStyle(panel);
+        return { top: parseFloat(style.top), right: parseFloat(style.right) };
+    }
+
+    function updateLiftBounds(top: number, right: number, width: number, height: number) {
+        const viewportWidth = viewport.clientWidth;
+        const viewportHeight = viewport.clientHeight;
+        const left = Math.max(0, viewportWidth - width - right);
+        const bottom = Math.max(0, viewportHeight - height - top);
+        panel.style.setProperty("--thmr-left", `${left}px`);
+        panel.style.setProperty("--thmr-bottom", `${bottom}px`);
+        panel.style.setProperty(
+            "--thmr-max-scale-x",
+            String(Math.max(1, viewportWidth / Math.max(1, width))),
+        );
+        panel.style.setProperty(
+            "--thmr-max-scale-y",
+            String(Math.max(1, viewportHeight / Math.max(1, height))),
+        );
+    }
+
     function place(top: number, right: number, snap = false) {
-        const { width, height } = panel.getBoundingClientRect();
+        // 吸附和保存使用布局尺寸，避免把放大的视觉尺寸算进位置。
+        const { offsetWidth: width, offsetHeight: height } = panel;
         const maxTop = Math.max(0, viewport.clientHeight - height);
         const maxRight = Math.max(0, viewport.clientWidth - width);
         top = Math.max(0, Math.min(maxTop, top));
@@ -67,6 +92,7 @@ export function enableDrag(
             ].join(" "),
         );
         position = { top, right };
+        updateLiftBounds(top, right, width, height);
         return position;
     }
 
@@ -95,20 +121,22 @@ export function enableDrag(
 
         // 指针捕获无法阻止浏览器原生拖动已选中的文本。
         event.preventDefault();
-        const rect = panel.getBoundingClientRect();
+        const { top, right } = layoutPosition();
+        updateLiftBounds(top, right, panel.offsetWidth, panel.offsetHeight);
         gesture = {
             pointer: event.pointerId,
-            offsetRight: rect.right - event.clientX,
-            offsetY: event.clientY - rect.top,
+            offsetRight: viewport.clientWidth - right - event.clientX,
+            offsetY: event.clientY - top,
             moved: false,
         };
         panel.setPointerCapture(event.pointerId);
+        panel.dataset.dragging = "true";
+        onDraggingChange();
     });
 
     panel.addEventListener("pointermove", (event) => {
         if (gesture?.pointer !== event.pointerId) return;
         gesture.moved = true;
-        panel.dataset.dragging = "true";
         place(
             event.clientY - gesture.offsetY,
             viewport.clientWidth - event.clientX - gesture.offsetRight,
@@ -117,11 +145,12 @@ export function enableDrag(
 
     panel.addEventListener("lostpointercapture", (event) => {
         if (gesture?.pointer !== event.pointerId) return;
+        delete panel.dataset.dragging;
         if (gesture.moved && position) {
-            delete panel.dataset.dragging;
             commitPosition(place(position.top, position.right, true));
         }
         gesture = undefined;
+        onDraggingChange();
     });
 
     grip.addEventListener("keydown", (event) => {
@@ -129,17 +158,18 @@ export function enableDrag(
         if (!direction || gesture) return;
 
         event.preventDefault();
-        const rect = panel.getBoundingClientRect();
-        const { top, right } = position ?? {
-            top: rect.top,
-            right: viewport.clientWidth - rect.right,
-        };
+        const { top, right } = position ?? layoutPosition();
         const [x, y] = direction;
         commitPosition(place(top + y * KEYBOARD_STEP, right - x * KEYBOARD_STEP));
     });
 
     window.addEventListener("resize", () => {
         const target = gesture?.moved ? position : preferredPosition;
-        if (target) place(target.top, target.right);
+        if (target) {
+            place(target.top, target.right);
+        } else {
+            const { top, right } = layoutPosition();
+            updateLiftBounds(top, right, panel.offsetWidth, panel.offsetHeight);
+        }
     });
 }

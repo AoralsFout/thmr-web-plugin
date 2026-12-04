@@ -158,6 +158,7 @@ test("the single-script embed isolates IDs and CSS from the host page", async (t
 
 test("dragging the panel keeps pointer capture instead of selecting page text", async (t) => {
     const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
         respondJson(route, []),
     );
@@ -180,8 +181,19 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     const initial = await panel.boundingBox();
     await page.mouse.move(initial.x + 30, initial.y + 8);
     await page.mouse.down();
+    assert.equal(await panel.getAttribute("data-dragging"), "true");
+    await page.mouse.up();
+    assert.equal(await panel.getAttribute("data-dragging"), null);
+    assert.deepEqual(await panel.boundingBox(), initial);
+    assert.equal(
+        await page.evaluate(() => localStorage.getItem("thmr-web-plugin:position")),
+        null,
+    );
+
+    await page.mouse.down();
     await page.mouse.move(200, 0, { steps: 10 });
     await page.mouse.up();
+    assert.equal(await panel.getAttribute("data-dragging"), null);
     assert.equal(await page.evaluate(() => getSelection().isCollapsed), true);
 
     await page.evaluate(() => getSelection().selectAllChildren(document.body));
@@ -452,6 +464,139 @@ test("autoplay draws the spectrum without a user gesture", async (t) => {
         canvas,
         { timeout: 2_000 },
     );
+});
+
+test("glass rim refraction follows the panel spring and leaves the lens center stable", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => {
+        localStorage.setItem("thmr-web-plugin:style", "glass");
+    });
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    await page.goto(`${origin}/early`);
+    await page.evaluate(controlAnimationFrames);
+
+    const panel = page.locator("#thmr-container");
+    const displacement = page.locator("#thmr-glass-displacement");
+    const curve = page.locator("#thmr-glass-edge-x");
+    const stops = async () => (await curve.getAttribute("tableValues")).trim().split(/\s+/).map(Number);
+    const blur = () => panel.evaluate((element) =>
+        Number.parseFloat(getComputedStyle(element, "::before").backdropFilter.slice(5)),
+    );
+    const advance = (ms) => page.evaluate((time) => window.animationFrames.advance(time), ms);
+    const resting = await stops();
+    const lensScale = await displacement.getAttribute("scale");
+    const { x, y, width } = await panel.boundingBox();
+    await page.mouse.move(x + 30, y + 8);
+    assert.equal(await panel.evaluate((element) => getComputedStyle(element).boxShadow), "none");
+
+    await page.mouse.down();
+    assert.deepEqual(await stops(), resting);
+    await advance(45);
+    const lifting = await stops();
+    assert.ok(lifting[1] < resting[1]);
+    await page.mouse.up();
+    assert.deepEqual(await stops(), lifting);
+    await advance(16);
+    assert.ok((await stops())[1] < lifting[1]);
+    await advance(1_000);
+    assert.deepEqual(await stops(), resting);
+
+    await page.mouse.down();
+    await advance(110);
+    const earlyEdge = await stops();
+    const expanded = await panel.boundingBox();
+    assert.ok(expanded.width > width);
+    assert.ok(expanded.x + expanded.width <= 800.01);
+    await advance(60);
+    const overshoot = await stops();
+    assert.ok(overshoot[1] < earlyEdge[1]);
+    assert.ok((await panel.boundingBox()).width < expanded.width);
+    assert.ok((await blur()) > 1.5);
+    await advance(700);
+    const lifted = await stops();
+    assert.ok(overshoot[1] < lifted[1] && lifted[1] < resting[1]);
+    assert.deepEqual(lifted.slice(3, -3), resting.slice(3, -3));
+    assert.equal(await displacement.getAttribute("scale"), lensScale);
+    assert.equal(await blur(), 1.5);
+    await page.mouse.up();
+    await advance(196);
+    const rebound = await stops();
+    assert.ok(rebound[1] > resting[1]);
+    assert.ok((await blur()) < 1);
+
+    await page.mouse.down();
+    assert.deepEqual(await stops(), rebound);
+    await advance(32);
+    assert.ok((await stops())[1] < rebound[1]);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator(".thmr-container[data-reduce-motion=true]").waitFor();
+    assert.deepEqual(await stops(), lifted);
+    assert.equal(await blur(), 1.5);
+    assert.equal((await panel.boundingBox()).width, width);
+    await advance(1_000);
+    assert.deepEqual(await stops(), lifted);
+    await page.mouse.up();
+    assert.deepEqual(await stops(), resting);
+    assert.equal(await blur(), 1);
+});
+
+test("the solid panel lifts without shifting the saved drag coordinates", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => {
+        localStorage.setItem("thmr-web-plugin:position", '{"top":105,"right":125}');
+    });
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    await page.goto(`${origin}/early`);
+    await page.evaluate(controlAnimationFrames);
+
+    const panel = page.locator('#thmr-container[data-style="solid"]');
+    const advance = (ms) => page.evaluate((time) => window.animationFrames.advance(time), ms);
+    const initial = await panel.boundingBox();
+    const pointer = { x: initial.x + 30, y: initial.y + 8 };
+    await page.mouse.move(pointer.x, pointer.y);
+    await page.mouse.down();
+    await advance(110);
+    const expanded = await panel.boundingBox();
+    assert.ok(expanded.width > initial.width && expanded.height > initial.height);
+    await page.mouse.move(pointer.x - 66, pointer.y + 20);
+    const dragged = await panel.boundingBox();
+    assert.ok(Math.abs(dragged.x - (expanded.x - 66)) < 0.01);
+    assert.ok(Math.abs(dragged.y - (expanded.y + 20)) < 0.01);
+    await page.mouse.up();
+    await advance(1_000);
+    assert.deepEqual(await panel.boundingBox(), {
+        ...initial,
+        x: initial.x - 66,
+        y: initial.y + 20,
+    });
+    assert.deepEqual(
+        await page.evaluate(() => JSON.parse(localStorage.getItem("thmr-web-plugin:position"))),
+        { top: 125, right: 191 },
+    );
+
+    await page.setViewportSize({ width: 340, height: 430 });
+    await page.waitForFunction(
+        (element) => element.getBoundingClientRect().left === 0,
+        await panel.elementHandle(),
+        { polling: 25 },
+    );
+    const narrow = await panel.boundingBox();
+    await page.mouse.move(narrow.x + 30, narrow.y + 8);
+    await page.mouse.down();
+    await advance(110);
+    const liftedNarrow = await panel.boundingBox();
+    assert.equal(liftedNarrow.x, 0);
+    assert.equal(liftedNarrow.width, narrow.width);
+    assert.ok(liftedNarrow.height > narrow.height);
+    await page.mouse.up();
+    await advance(1_000);
+    assert.deepEqual(await panel.boundingBox(), narrow);
 });
 
 test("playback icon morphs, reverses and respects reduced motion", async (t) => {
@@ -1129,7 +1274,7 @@ test(
 
         await page
             .getByRole("group", { name: "样式" })
-            .getByRole("button", { name: "玻璃" })
+            .getByRole("button", { name: "液态玻璃", exact: true })
             .click();
         await page.keyboard.press("Escape");
         assert.equal(
@@ -1146,7 +1291,10 @@ test(
         await page.mouse.move(18, 160, { steps: 8 });
         await page.mouse.up();
         await page.waitForFunction(
-            (element) => element.getBoundingClientRect().left === 0,
+            (element) => {
+                const rect = element.getBoundingClientRect();
+                return rect.left === 0 && rect.width === element.offsetWidth;
+            },
             await panel.elementHandle(),
         );
         const draggedPosition = await panel.boundingBox();

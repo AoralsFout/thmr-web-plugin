@@ -5,7 +5,7 @@ const DEFAULT_VOLUME = 0.5;
 
 export const appearanceOptions = {
     theme: { label: "主题", values: { light: "亮", dark: "暗" } },
-    style: { label: "样式", values: { glass: "玻璃", solid: "固体" } },
+    style: { label: "样式", values: { glass: "液态玻璃", solid: "固体" } },
     reduceMotion: {
         label: "减少动画效果",
         values: { true: "开", false: "关" },

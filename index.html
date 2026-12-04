@@ -11,14 +11,16 @@
                 padding: 0;
             }
             .background {
+                --grid-line: rgb(20 44 69 / 36%);
+                --grid-major-line: rgb(20 44 69 / 52%);
                 width: 100vw;
                 height: 100vh;
-                background: linear-gradient(
-                    -45deg,
-                    #56c1ff 0%,
-                    #8be7a2 50%,
-                    #ff9900 100%
-                );
+                background:
+                    linear-gradient(to right, var(--grid-major-line) 1px, transparent 0) 0 0 / 64px 64px,
+                    linear-gradient(to bottom, var(--grid-major-line) 1px, transparent 0) 0 0 / 64px 64px,
+                    linear-gradient(to right, var(--grid-line) 1px, transparent 0) 0 0 / 16px 16px,
+                    linear-gradient(to bottom, var(--grid-line) 1px, transparent 0) 0 0 / 16px 16px,
+                    linear-gradient(-45deg, #56c1ff 0%, #8be7a2 50%, #ff9900 100%);
             }
             .sticky-area {
                 position: fixed;

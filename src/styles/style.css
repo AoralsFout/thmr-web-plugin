@@ -5,18 +5,29 @@
 }
 
 .thmr-container[data-theme="light"][data-style="glass"] {
-    --background-color: rgba(0, 0, 0, 0.1);
-    --text-color: #fff;
+    --thmr-glass-tint: rgb(244 249 255 / 40%);
+    --thmr-glass-highlight: rgb(255 255 255 / 88%);
+    --thmr-glass-reflection: rgb(255 255 255 / 52%);
+    --thmr-glass-bevel-highlight: rgb(255 255 255 / 44%);
+    --thmr-glass-bevel-reflection: rgb(239 249 255 / 38%);
+    --thmr-glass-text-shadow: 0 0 3px rgb(255 255 255 / 85%);
+    --text-color: #111722;
+    --volume-track-color: rgb(24 34 49 / 20%);
 
     --slide-background-color: transparent;
-    --slide-text-color: #000;
-    --slide-thumb-color: rgba(255, 255, 255, 0.1);
-    --slide-thumb-border-color: #ccc;
-    --scrollbar-color: #f1f1f1;
+    --slide-text-color: var(--text-color);
+    --slide-thumb-color: rgb(255 255 255 / 32%);
+    --slide-thumb-border-color: rgb(255 255 255 / 56%);
+    --scrollbar-color: var(--text-color);
 }
 
 .thmr-container[data-theme="dark"][data-style="glass"] {
-    --background-color: rgba(0, 0, 0, 0.6);
+    --thmr-glass-tint: rgb(12 18 28 / 50%);
+    --thmr-glass-highlight: rgb(242 249 255 / 62%);
+    --thmr-glass-reflection: rgb(192 219 248 / 36%);
+    --thmr-glass-bevel-highlight: rgb(226 240 255 / 34%);
+    --thmr-glass-bevel-reflection: rgb(170 210 252 / 28%);
+    --thmr-glass-text-shadow: 0 0 3px rgb(0 0 0 / 90%);
     --text-color: #fff;
 
     --slide-background-color: transparent;
@@ -49,11 +60,19 @@
 }
 
 .thmr-container {
+    --background-color: transparent;
+    --volume-track-color: #ffffff21;
     --thmr-radius: 12px;
     --thmr-accent: rgb(198, 90, 105);
     --thmr-top: 100px;
     --thmr-right: 0px;
     --thmr-corners: var(--thmr-radius);
+    --thmr-lift: 0;
+    --thmr-lift-scale: calc(1 + 0.04 * var(--thmr-lift));
+    --thmr-scale-x: min(var(--thmr-lift-scale), var(--thmr-max-scale-x, 1));
+    --thmr-scale-y: min(var(--thmr-lift-scale), var(--thmr-max-scale-y, 1));
+    --thmr-growth-x: calc((var(--thmr-scale-x) - 1) * 50%);
+    --thmr-growth-y: calc((var(--thmr-scale-y) - 1) * 50%);
 
     position: fixed;
     top: var(--thmr-top);
@@ -65,27 +84,78 @@
     overflow: hidden;
     border-radius: var(--thmr-corners);
     background-color: var(--background-color);
-    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
-    backdrop-filter: blur(4px);
+    scale: var(--thmr-scale-x) var(--thmr-scale-y);
+    /* 贴边时，将超出视口的视觉尺寸推向内侧。 */
+    translate:
+        clamp(
+            calc(var(--thmr-growth-x) - var(--thmr-left, 0px)),
+            0px,
+            calc(var(--thmr-right) - var(--thmr-growth-x))
+        )
+        clamp(
+            calc(var(--thmr-growth-y) - var(--thmr-top)),
+            0px,
+            calc(var(--thmr-bottom, 0px) - var(--thmr-growth-y))
+        );
     font-family: "Source Han Serif SC", serif;
     transition:
         top 0.1s ease-in-out,
         right 0.1s ease-in-out,
         border-radius 0.1s ease-in-out,
-        backdrop-filter 0.2s ease-in-out,
-        box-shadow 0.2s ease-in-out,
-        background-color 0.2s ease-in-out;
-    &:hover {
-        box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.05);
-    }
+        background-color 0.32s ease-in-out;
     &[data-dragging] {
         transition: none;
-        backdrop-filter: blur(8px);
-        box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+    }
+    &[data-reduce-motion="true"] {
+        --thmr-lift-scale: 1;
+    }
+}
+
+.thmr-glass-filters {
+    position: absolute;
+    pointer-events: none;
+}
+
+.thmr-container[data-style="glass"] {
+    --thmr-glass-lift: 0;
+
+    & :is(.thmr-track-text, .thmr-controls-volume-value, .thmr-settings) {
+        text-shadow: var(--thmr-glass-text-shadow);
+    }
+
+    &::before,
+    &::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+    }
+
+    /* 单独渲染模糊层，浏览器忽略 SVG 滤镜时仍有磨砂效果。 */
+    &::before {
+        --thmr-glass-blur: max(0px, 1px + var(--thmr-glass-lift) * 0.5px);
+        z-index: -3;
+        -webkit-backdrop-filter: blur(var(--thmr-glass-blur));
+        backdrop-filter: blur(var(--thmr-glass-blur));
+    }
+
+    &::after {
+        z-index: -2;
+        backdrop-filter: url("#thmr-glass-refraction");
+        background-color: var(--thmr-glass-tint);
+        transition: background-color 0.32s ease-in-out;
+        /* 窄亮边勾出轮廓，较宽的内高光沿圆角向玻璃内部衰减。 */
+        box-shadow:
+            inset 1px 1px 1px var(--thmr-glass-highlight),
+            inset -1px -1px 1px var(--thmr-glass-reflection),
+            inset 4px 5px 5px -1px var(--thmr-glass-bevel-highlight),
+            inset -4px -5px 5px -1px var(--thmr-glass-bevel-reflection);
     }
 }
 
 .thmr-container[data-reduce-motion="true"],
+.thmr-container[data-reduce-motion="true"]::after,
 .thmr-container[data-reduce-motion="true"] * {
     transition-duration: 0s !important;
 }
@@ -476,7 +546,7 @@
         border-radius: 3px;
         display: flex;
         flex-shrink: 0;
-        background-color: #ffffff21;
+        background-color: var(--volume-track-color);
         z-index: 1;
         cursor: pointer;
     }
