@@ -1,6 +1,17 @@
 const SNAP_DISTANCE = 40;
+const KEYBOARD_STEP = 16;
+const KEYBOARD_DIRECTIONS = new Map<string, readonly [number, number]>([
+    ["ArrowLeft", [-1, 0]],
+    ["ArrowRight", [1, 0]],
+    ["ArrowUp", [0, -1]],
+    ["ArrowDown", [0, 1]],
+]);
 
-export function enableDrag(panel: HTMLElement) {
+export function enableDrag(
+    panel: HTMLElement,
+    grip: HTMLButtonElement,
+    canStart: (target: Element) => boolean,
+) {
     let position: { left: number; top: number } | undefined;
     let gesture:
         | { pointer: number; offsetX: number; offsetY: number; moved: boolean }
@@ -51,10 +62,8 @@ export function enableDrag(panel: HTMLElement) {
             !event.isPrimary ||
             event.button !== 0 ||
             gesture ||
-            (event.target instanceof Element &&
-                event.target.closest(
-                    "button, a, input, .thmr-settings-sections",
-                ))
+            !(event.target instanceof Element) ||
+            !canStart(event.target)
         )
             return;
 
@@ -84,6 +93,16 @@ export function enableDrag(panel: HTMLElement) {
             place(position.left, position.top, true);
         }
         gesture = undefined;
+    });
+
+    grip.addEventListener("keydown", (event) => {
+        const direction = KEYBOARD_DIRECTIONS.get(event.key);
+        if (!direction || gesture) return;
+
+        event.preventDefault();
+        const { left, top } = position ?? panel.getBoundingClientRect();
+        const [x, y] = direction;
+        place(left + x * KEYBOARD_STEP, top + y * KEYBOARD_STEP);
     });
 
     window.addEventListener("resize", () => {

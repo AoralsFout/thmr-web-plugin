@@ -47,9 +47,10 @@ function respondJson(route, json, status = 200) {
     return route.fulfill({ json, status, headers: cors });
 }
 
-async function createPage(t) {
+async function createPage(t, { hasTouch = false } = {}) {
     const page = await browser.newPage({
         viewport: { width: 800, height: 600 },
+        hasTouch,
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error));
@@ -101,6 +102,97 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
     assert.equal(await panel.getAttribute("data-pointer-cancelled"), null);
     assert.equal((await panel.boundingBox()).x, 320);
 });
+
+test(
+    "settings keeps list scrolling separate from moving the panel",
+    { timeout: 30_000 },
+    async (t) => {
+        const page = await createPage(t, { hasTouch: true });
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+            respondJson(route, []),
+        );
+        await page.goto(`${origin}/early`);
+        const open = page.getByRole("button", { name: "设置", exact: true });
+        await open.click();
+
+        const panel = page.locator("#thmr-container");
+        const initial = await panel.boundingBox();
+        const list = page.locator("#thmr-settings-sections");
+        const { x, y, height } = await list.boundingBox();
+
+        await page.mouse.move(x + 25, y + height / 2);
+        await page.mouse.wheel(0, 120);
+        await page.waitForFunction(
+            () =>
+                document.querySelector("#thmr-settings-sections").scrollTop > 0,
+        );
+        assert.deepEqual(await panel.boundingBox(), initial);
+        await list.evaluate((element) => {
+            element.scrollTop = 0;
+        });
+
+        const touch = await page.context().newCDPSession(page);
+        async function swipe(x, y, dx, dy) {
+            await touch.send("Input.dispatchTouchEvent", {
+                type: "touchStart",
+                touchPoints: [{ x, y }],
+            });
+            for (let step = 1; step <= 6; step++) {
+                await touch.send("Input.dispatchTouchEvent", {
+                    type: "touchMove",
+                    touchPoints: [
+                        { x: x + (step * dx) / 6, y: y + (step * dy) / 6 },
+                    ],
+                });
+            }
+            await touch.send("Input.dispatchTouchEvent", {
+                type: "touchEnd",
+                touchPoints: [],
+            });
+        }
+        await swipe(x + 25, y + height - 8, 0, -height);
+        await page.waitForFunction(
+            () =>
+                document.querySelector("#thmr-settings-sections").scrollTop > 0,
+        );
+        assert.deepEqual(await panel.boundingBox(), initial);
+
+        await page.mouse.move(initial.x + 4, initial.y + initial.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(initial.x - 50, initial.y - 40, { steps: 5 });
+        await page.mouse.up();
+        assert.deepEqual(await panel.boundingBox(), initial);
+
+        const header = await page
+            .locator("#thmr-settings-header")
+            .boundingBox();
+        await page.mouse.move(header.x + 20, header.y + 12);
+        await page.mouse.down();
+        await page.mouse.move(header.x - 130, header.y - 108, { steps: 8 });
+        await page.mouse.up();
+        const moved = await panel.boundingBox();
+        assert.equal(moved.x, initial.x - 150);
+        assert.equal(moved.y, initial.y - 120);
+
+        const grip = page.getByRole("button", { name: /移动窗口/ });
+        await grip.press("ArrowRight");
+        assert.equal((await panel.boundingBox()).x, moved.x + 16);
+
+        const handle = await grip.boundingBox();
+        await swipe(
+            handle.x + handle.width / 2,
+            handle.y + handle.height / 2,
+            60,
+            55,
+        );
+        const touchMoved = await panel.boundingBox();
+        assert.equal(touchMoved.x, moved.x + 76);
+        assert.equal(touchMoved.y, moved.y + 55);
+        await page.getByRole("button", { name: "关闭设置" }).click();
+        assert.equal(await open.getAttribute("aria-expanded"), "false");
+    },
+);
 
 function silence() {
     const sampleRate = 8000;

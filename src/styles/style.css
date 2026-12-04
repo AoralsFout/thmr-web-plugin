@@ -160,6 +160,7 @@
     gap: 10px;
     overflow-y: auto;
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
     padding-right: 4px;
     &::-webkit-scrollbar {
         width: 6px;
@@ -177,9 +178,30 @@
 }
 
 .thmr-settings-header {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.thmr-container .thmr-settings-grip {
+    cursor: grab;
+
+    &::before {
+        content: "";
+        width: 18px;
+        height: 4px;
+        border-radius: 2px;
+        background-color: currentColor;
+        opacity: 0.5;
+    }
+}
+
+.thmr-container[data-dragging] :is(.thmr-settings-header, .thmr-settings-grip) {
+    cursor: grabbing;
 }
 
 .thmr-settings-title {
@@ -330,6 +352,7 @@
 }
 
 .thmr-container .thmr-settings-close {
+    justify-self: end;
     font-size: 24px;
     line-height: 1;
 }

@@ -132,6 +132,8 @@ export function mountWidget(version: string) {
     const canvas = element<HTMLCanvasElement>("thmr-spectrum-canvas");
     const main = element<HTMLElement>("thmr-main");
     const settings = element<HTMLElement>("thmr-settings");
+    const settingsHeader = element<HTMLElement>("thmr-settings-header");
+    const grip = element<HTMLButtonElement>("thmr-settings-grip");
     const open = element<HTMLButtonElement>("thmr-settings-btn");
     const close = element<HTMLButtonElement>("thmr-settings-close");
     const settingsOptions = element<HTMLElement>("thmr-settings-options");
@@ -156,7 +158,11 @@ export function mountWidget(version: string) {
     stylesheet.textContent = styles;
     document.head.append(stylesheet);
     document.body.append(panel);
-    enableDrag(panel);
+    enableDrag(panel, grip, (target) => {
+        if (!settings.inert && !settingsHeader.contains(target)) return false;
+        const control = target.closest("button, a, input");
+        return !control || control === grip;
+    });
 
     function setSettingsOpen(isOpen: boolean) {
         open.setAttribute("aria-expanded", String(isOpen));
