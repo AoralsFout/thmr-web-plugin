@@ -41,3 +41,14 @@ npm test
 ```
 
 `npm test` 执行严格类型检查、构建、AST 依赖规则和 Chromium 嵌入测试。AST 检查入口为 `npm run check:architecture`。增加模块或修改依赖方向时，同步更新规则与职责说明。
+
+## 发布构建版本
+
+将 `package.json` 和 `package-lock.json` 的版本对齐，并提交发布所需的更改。给该提交打上对应的 `v` 前缀标签，然后推送标签。例如，本仓库的首发版本使用以下命令。
+
+```sh
+git tag v0.0.1
+git push origin v0.0.1
+```
+
+GitHub Actions 会检查标签和版本号，运行完整测试，并把通过测试的 `thmr.js` 和 `SHA256SUMS.txt` 上传到 GitHub Releases。`docs/releases/<标签>.md` 存在时用作发布说明，否则由 GitHub 生成。带预发布标识的版本（如 `v0.1.0-beta.1`）会发布为预发布版。

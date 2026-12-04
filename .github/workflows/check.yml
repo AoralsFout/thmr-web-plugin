@@ -1,6 +1,10 @@
 name: Check widget
 
-on: [push, pull_request]
+on:
+    push:
+        branches: ['**']
+        tags: ['v*']
+    pull_request:
 
 permissions:
     contents: read
@@ -8,12 +12,87 @@ permissions:
 jobs:
     check:
         runs-on: ubuntu-latest
+        outputs:
+            release_commit: ${{ steps.package.outputs.commit }}
         steps:
             - uses: actions/checkout@v4
+              with:
+                  persist-credentials: false
             - uses: actions/setup-node@v4
               with:
                   node-version: 24
                   cache: npm
+            - name: 校验发布版本
+              if: github.ref_type == 'tag'
+              run: |
+                  node --input-type=module <<'NODE'
+                  import pkg from './package.json' with { type: 'json' };
+                  import lock from './package-lock.json' with { type: 'json' };
+
+                  if (process.env.GITHUB_REF_NAME !== `v${pkg.version}`) {
+                      throw new Error(`发布标签必须与 package.json 版本一致，当前应为 v${pkg.version}`);
+                  }
+                  if (lock.version !== pkg.version || lock.packages[''].version !== pkg.version) {
+                      throw new Error('package-lock.json 的版本必须与 package.json 一致');
+                  }
+                  NODE
             - run: npm ci
             - run: npx playwright install --with-deps chromium
             - run: npm test
+            - name: 准备发布附件
+              if: github.ref_type == 'tag'
+              id: package
+              working-directory: dist
+              run: |
+                  echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+                  sha256sum thmr.js > SHA256SUMS.txt
+                  notes="../docs/releases/$GITHUB_REF_NAME.md"
+                  if [[ -f "$notes" ]]; then
+                      cp -- "$notes" release-notes.md
+                  fi
+            - name: 上传已验证的构建
+              if: github.ref_type == 'tag'
+              uses: actions/upload-artifact@v7
+              with:
+                  name: widget-release
+                  path: dist/
+                  if-no-files-found: error
+                  overwrite: true
+
+    release:
+        if: github.ref_type == 'tag' && !github.event.deleted
+        needs: check
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        concurrency:
+            group: release-${{ github.ref }}
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: widget-release
+                  path: dist
+            - name: 发布到 GitHub Releases
+              working-directory: dist
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_COMMIT: ${{ needs.check.outputs.release_commit }}
+              run: |
+                  sha256sum --check SHA256SUMS.txt
+                  remote_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+                  if [[ "$remote_commit" != "$RELEASE_COMMIT" ]]; then
+                      echo '标签指向的提交与已验证的构建不一致。' >&2
+                      exit 1
+                  fi
+
+                  release_options=(--generate-notes)
+                  if [[ -f release-notes.md ]]; then
+                      release_options=(--notes-file release-notes.md)
+                  fi
+                  if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+                      release_options+=(--prerelease)
+                  fi
+
+                  gh release create "$GITHUB_REF_NAME" thmr.js SHA256SUMS.txt \
+                      --repo "$GITHUB_REPOSITORY" --verify-tag \
+                      --title "$GITHUB_REF_NAME" "${release_options[@]}"
