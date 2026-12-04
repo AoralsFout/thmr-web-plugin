@@ -8,6 +8,14 @@ let browser;
 let server;
 let origin;
 
+async function listenOnLoopback(server) {
+    await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+    });
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
 before(async () => {
     const script = await readFile(new URL("../dist/thmr.js", import.meta.url));
     server = createServer((request, response) => {
@@ -25,11 +33,7 @@ before(async () => {
                 `<!doctype html><html data-theme="host"><head>${headScript}</head><body>Host page</body></html>`,
             );
     });
-    await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
-    });
-    origin = `http://127.0.0.1:${server.address().port}`;
+    origin = await listenOnLoopback(server);
     browser = await chromium.launch({
         executablePath: process.env.THMR_CHROMIUM_EXECUTABLE,
     });
@@ -67,6 +71,90 @@ async function createPage(t, { hasTouch = false } = {}) {
     return page;
 }
 
+test("the single-script embed isolates IDs and CSS from the host page", async (t) => {
+    const page = await createPage(t);
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    const hostServer = createServer((_, response) => {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(`
+        <!doctype html>
+        <html>
+            <head>
+                <style id="thmr-styles">
+                    body { --thmr-bottom: 4px; --thmr-right: 8px; --thmr-corners: 0; }
+                    body > div { display: grid !important; font-size: 42px !important; }
+                    button { margin: 12px; }
+                </style>
+                <script src="${origin}/thmr.js"></script>
+            </head>
+            <body>
+                <div class="thmr-container" id="thmr-container">
+                    <div id="thmr-settings">宿主设置</div>
+                </div>
+                <div id="thmr-controls-pause-icon">宿主图标</div>
+            </body>
+        </html>
+    `);
+    });
+    t.after(() => new Promise((resolve) => hostServer.close(resolve)));
+    await page.goto(await listenOnLoopback(hostServer));
+
+    const host = page.locator("[data-thmr-web-plugin]");
+    const settingsButton = host.getByRole("button", {
+        name: "设置",
+        exact: true,
+    });
+    await settingsButton.waitFor();
+    await page.addScriptTag({ url: `${origin}/thmr.js` });
+    assert.equal(await host.count(), 1);
+    assert.equal(await host.locator("style#thmr-styles").count(), 1);
+
+    const isolation = await host.evaluate((host) => {
+        const shadow = host.shadowRoot;
+        const panel = getComputedStyle(shadow.getElementById("thmr-container"));
+        const button = shadow.getElementById("thmr-settings-btn");
+        return {
+            documentPanelCount:
+                document.querySelectorAll("#thmr-container").length,
+            documentSettings:
+                document.getElementById("thmr-settings").textContent,
+            documentPanelPosition: getComputedStyle(
+                document.getElementById("thmr-container"),
+            ).position,
+            documentIconDisplay: getComputedStyle(
+                document.getElementById("thmr-controls-pause-icon"),
+            ).display,
+            hostDisplay: getComputedStyle(host).display,
+            panelBottom: panel.bottom,
+            panelRight: panel.right,
+            panelRadius: panel.borderRadius,
+            buttonMargin: getComputedStyle(button).marginTop,
+            buttonFontSize: getComputedStyle(button).fontSize,
+            controlsOwnSettings:
+                button.ariaControlsElements[0] ===
+                shadow.getElementById("thmr-settings"),
+        };
+    });
+    assert.deepEqual(isolation, {
+        documentPanelCount: 1,
+        documentSettings: "宿主设置",
+        documentPanelPosition: "static",
+        documentIconDisplay: "grid",
+        hostDisplay: "contents",
+        panelBottom: "100px",
+        panelRight: "0px",
+        panelRadius: "12px",
+        buttonMargin: "0px",
+        buttonFontSize: "16px",
+        controlsOwnSettings: true,
+    });
+
+    await settingsButton.click();
+    await host.getByRole("button", { name: "关闭设置" }).click();
+    assert.equal(await settingsButton.getAttribute("aria-expanded"), "false");
+});
+
 test("dragging the panel keeps pointer capture instead of selecting page text", async (t) => {
     const page = await createPage(t);
     await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
@@ -80,9 +168,10 @@ test("dragging the panel keeps pointer capture instead of selecting page text", 
         text.style.cssText = "position:fixed;inset:0;margin:0";
         text.textContent = "Host page selectable text ".repeat(200);
         document.body.prepend(text);
-        const widget = document.querySelector("#thmr-container");
-        widget.addEventListener("pointercancel", () => {
-            widget.dataset.pointerCancelled = "true";
+    });
+    await panel.evaluate((element) => {
+        element.addEventListener("pointercancel", () => {
+            element.dataset.pointerCancelled = "true";
         });
     });
 
@@ -119,13 +208,14 @@ test(
         const panel = page.locator("#thmr-container");
         const initial = await panel.boundingBox();
         const list = page.locator("#thmr-settings-sections");
+        const listElement = await list.elementHandle();
         const { x, y, height } = await list.boundingBox();
 
         await page.mouse.move(x + 25, y + height / 2);
         await page.mouse.wheel(0, 120);
         await page.waitForFunction(
-            () =>
-                document.querySelector("#thmr-settings-sections").scrollTop > 0,
+            (element) => element.scrollTop > 0,
+            listElement,
         );
         assert.deepEqual(await panel.boundingBox(), initial);
         await list.evaluate((element) => {
@@ -153,8 +243,8 @@ test(
         }
         await swipe(x + 25, y + height - 8, 0, -height);
         await page.waitForFunction(
-            () =>
-                document.querySelector("#thmr-settings-sections").scrollTop > 0,
+            (element) => element.scrollTop > 0,
+            listElement,
         );
         assert.deepEqual(await panel.boundingBox(), initial);
 
@@ -281,18 +371,19 @@ test(
         await page.getByRole("button", { name: "播放" }).click();
         await page.waitForFunction(() => Boolean(window.spectrumFrame.pending));
 
-        const filledBeforePause = await page.evaluate(() => {
-            const frame = window.spectrumFrame;
-            const canvas = document.querySelector("#thmr-spectrum-canvas");
-            frame.advance();
-            const pixels = canvas
-                .getContext("2d")
-                .getImageData(0, 0, canvas.width, canvas.height).data;
-            // pause() 立即更新媒体状态，pause 事件稍后派发。
-            document.querySelector("#thmr-radio").pause();
-            frame.advance();
-            return pixels.some((channel) => channel !== 0);
-        });
+        const filledBeforePause = await page
+            .locator("#thmr-spectrum-canvas")
+            .evaluate((canvas) => {
+                const frame = window.spectrumFrame;
+                frame.advance();
+                const pixels = canvas
+                    .getContext("2d")
+                    .getImageData(0, 0, canvas.width, canvas.height).data;
+                // pause() 立即更新媒体状态，pause 事件稍后派发。
+                canvas.getRootNode().getElementById("thmr-radio").pause();
+                frame.advance();
+                return pixels.some((channel) => channel !== 0);
+            });
 
         assert.equal(filledBeforePause, true);
         await page.getByRole("button", { name: "播放" }).waitFor();
@@ -465,7 +556,9 @@ test(
             .click();
         await page.keyboard.press("Escape");
         assert.equal(
-            await open.evaluate((button) => document.activeElement === button),
+            await open.evaluate(
+                (button) => button.getRootNode().activeElement === button,
+            ),
             true,
         );
         await page.getByText("暂无标题").waitFor();
@@ -477,10 +570,8 @@ test(
         await page.mouse.move(18, 160, { steps: 8 });
         await page.mouse.up();
         await page.waitForFunction(
-            () =>
-                document
-                    .querySelector(".thmr-container")
-                    .getBoundingClientRect().left === 0,
+            (element) => element.getBoundingClientRect().left === 0,
+            await panel.elementHandle(),
         );
 
         await page.goto(`${origin}/early`);
@@ -553,11 +644,9 @@ test(
                 .getByRole("button", { name: "设置", exact: true })
                 .click();
             await page.getByRole("button", { name: "second" }).click();
-            await page.waitForFunction(
-                () =>
-                    document.querySelector("#thmr-title").textContent ===
-                    "新频道曲目",
-            );
+            await page
+                .getByText("新频道曲目", { exact: true })
+                .waitFor({ state: "attached" });
             assert.equal(
                 await page.locator("body").getAttribute("data-cancelled"),
                 "true",

@@ -1,3 +1,9 @@
+:host {
+    /* 重置宿主节点的布局和继承样式，让浮窗独立定位。 */
+    all: initial !important;
+    display: contents !important;
+}
+
 .thmr-container[data-theme="light"][data-style="glass"] {
     --background-color: rgba(0, 0, 0, 0.1);
     --text-color: #fff;
@@ -45,16 +51,19 @@
 .thmr-container {
     --thmr-radius: 12px;
     --thmr-accent: rgb(198, 90, 105);
+    --thmr-bottom: 100px;
+    --thmr-right: 0px;
+    --thmr-corners: var(--thmr-radius);
 
     position: fixed;
-    bottom: var(--thmr-bottom, 100px);
-    right: var(--thmr-right, 0);
+    bottom: var(--thmr-bottom);
+    right: var(--thmr-right);
     width: min(384px, 100vw);
     box-sizing: border-box;
     padding: 10px;
     z-index: 9999;
     overflow: hidden;
-    border-radius: var(--thmr-corners, var(--thmr-radius));
+    border-radius: var(--thmr-corners);
     background-color: var(--background-color);
     box-shadow: 0 0 0 rgba(0, 0, 0, 0);
     backdrop-filter: blur(4px);

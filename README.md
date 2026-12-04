@@ -14,7 +14,9 @@ npm run build
 <script src="/thmr.js"></script>
 ```
 
-插件在 DOM 可用时自动挂载。开发页面 `index.html` 加载源码，`importTest.html` 加载构建产物。频道、状态和直播流来自 [THMR Radio](https://radio.yunmoan.cn)，浏览器可以按自身策略拦截自动播放。
+插件在 DOM 可用时自动挂载，播放器的内部 ID 和 CSS 选择器都局限在 Shadow DOM 中。同一文档重复引入时只挂载一个播放器。
+
+开发页面 `index.html` 加载源码，`importTest.html` 加载构建产物。频道、状态和直播流来自 [THMR Radio](https://radio.yunmoan.cn)，浏览器可以按自身策略拦截自动播放。
 
 ## 模块职责
 

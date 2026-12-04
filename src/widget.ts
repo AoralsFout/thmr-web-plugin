@@ -6,6 +6,7 @@ import type { Selection, Track } from "./radio.ts";
 import styles from "./styles/style.css?inline";
 
 const ROOT_SELECTOR = "#thmr-container";
+const WIDGET_HOST = Symbol.for("thmr-web-plugin.host");
 const SITE_ORIGIN = "https://thmr.yunmoan.cn";
 const FALLBACK_COVER = new URL("/assets/cover-fallback.svg", SITE_ORIGIN).href;
 const BACKGROUND = new URL("/background.png", SITE_ORIGIN).href;
@@ -114,7 +115,8 @@ interface Actions {
 }
 
 export function mountWidget(version: string) {
-    if (document.querySelector(ROOT_SELECTOR)) return;
+    const page: Document & { [WIDGET_HOST]?: HTMLElement } = document;
+    if (page[WIDGET_HOST]?.isConnected) return;
 
     const markup = document.createElement("template");
     markup.innerHTML = template;
@@ -156,8 +158,14 @@ export function mountWidget(version: string) {
     const stylesheet = document.createElement("style");
     stylesheet.id = "thmr-styles";
     stylesheet.textContent = styles;
-    document.head.append(stylesheet);
-    document.body.append(panel);
+
+    const host = document.createElement("div");
+    host.setAttribute("data-thmr-web-plugin", "");
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.append(stylesheet, panel);
+    document.body.append(host);
+    page[WIDGET_HOST] = host;
+
     enableDrag(panel, grip, (target) => {
         if (!settings.inert && !settingsHeader.contains(target)) return false;
         const control = target.closest("button, a, input");
