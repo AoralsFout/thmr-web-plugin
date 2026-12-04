@@ -156,6 +156,8 @@
     gap: 10px;
     flex-direction: column;
     color: var(--text-color);
+    -webkit-user-select: none;
+    user-select: none;
     transition:
         color 0.2s ease-in-out,
         opacity 0.1s ease-in-out,
@@ -197,8 +199,6 @@
     align-items: center;
     cursor: grab;
     touch-action: none;
-    -webkit-user-select: none;
-    user-select: none;
 }
 
 .thmr-container .thmr-settings-grip {
@@ -221,7 +221,6 @@
 .thmr-settings-title {
     font-size: 16px;
     font-weight: bold;
-    user-select: none;
 }
 
 .thmr-settings-section {
@@ -233,7 +232,6 @@
 
 .thmr-settings-section-title {
     font-size: 16px;
-    user-select: none;
 }
 
 .thmr-settings-slide {
@@ -255,7 +253,6 @@
     font-size: 12px;
     padding: 2px 10px;
     border-radius: 4px;
-    user-select: none;
     cursor: pointer;
     z-index: 1;
     transition:
