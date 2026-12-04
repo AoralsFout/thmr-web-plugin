@@ -96,7 +96,19 @@
     outline-offset: 1px;
 }
 
-.thmr-container button > svg {
+.thmr-container .thmr-icon-button {
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    padding: 5px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.thmr-icon-button > svg {
     width: 100%;
     height: 100%;
     fill: currentColor;
@@ -300,20 +312,13 @@
     transition: color 0.2s ease-in-out;
 }
 
-.thmr-container .thmr-settings-btn {
-    display: flex;
-    flex-shrink: 0;
-    justify-content: center;
-    align-items: center;
-    height: 16px;
-    width: 16px;
-    padding: 4px;
+.thmr-container .thmr-settings-btn,
+.thmr-container .thmr-settings-close {
     border-radius: 6px;
     color: var(--text-color);
     transition:
         color 0.2s ease-in-out,
         background-color 0.1s ease-in-out;
-    cursor: pointer;
     z-index: 1;
     pointer-events: all;
     &:hover {
@@ -325,26 +330,8 @@
 }
 
 .thmr-container .thmr-settings-close {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    height: 16px;
-    width: 16px;
-    padding: 4px;
-    border-radius: 6px;
-    color: var(--text-color);
-    transition:
-        color 0.2s ease-in-out,
-        background-color 0.1s ease-in-out;
-    cursor: pointer;
-    z-index: 1;
-    pointer-events: all;
-    &:hover {
-        background-color: rgba(0, 0, 0, 0.2);
-    }
-    &:active {
-        background-color: rgba(0, 0, 0, 0);
-    }
+    font-size: 24px;
+    line-height: 1;
 }
 
 .thmr-subtitle {
@@ -362,14 +349,9 @@
 }
 
 .thmr-container .thmr-controls-play {
-    width: 32px;
-    height: 32px;
-    display: flex;
-    flex-shrink: 0;
     border-radius: 50%;
     background-color: var(--thmr-accent);
     color: #fff;
-    cursor: pointer;
 }
 
 #thmr-controls-pause-icon,
@@ -398,18 +380,12 @@
 }
 
 .thmr-container .thmr-controls-volume-icon {
-    width: 16px;
-    height: 16px;
-    padding: 4px;
-    display: flex;
-    flex-shrink: 0;
     border-radius: 50%;
     background-color: rgba(0, 0, 0, 0);
     color: var(--text-color);
     transition:
         color 0.2s ease-in-out,
         background-color 0.1s ease-in-out;
-    cursor: pointer;
     &:hover {
         background-color: rgba(0, 0, 0, 0.2);
     }
@@ -526,6 +502,8 @@
 .thmr-background {
     position: absolute;
     touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
     width: 100%;
     height: 100%;
     top: 0;

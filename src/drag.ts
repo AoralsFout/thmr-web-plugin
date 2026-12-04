@@ -58,6 +58,8 @@ export function enableDrag(panel: HTMLElement) {
         )
             return;
 
+        // 指针捕获无法阻止浏览器原生拖动已选中的文本。
+        event.preventDefault();
         const rect = panel.getBoundingClientRect();
         gesture = {
             pointer: event.pointerId,

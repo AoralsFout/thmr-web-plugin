@@ -66,6 +66,42 @@ async function createPage(t) {
     return page;
 }
 
+test("dragging the panel keeps pointer capture instead of selecting page text", async (t) => {
+    const page = await createPage(t);
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    await page.goto(`${origin}/early`);
+    const panel = page.locator("#thmr-container");
+    await panel.waitFor();
+    await page.evaluate(() => {
+        const text = document.createElement("p");
+        text.style.cssText = "position:fixed;inset:0;margin:0";
+        text.textContent = "Host page selectable text ".repeat(200);
+        document.body.prepend(text);
+        const widget = document.querySelector("#thmr-container");
+        widget.addEventListener("pointercancel", () => {
+            widget.dataset.pointerCancelled = "true";
+        });
+    });
+
+    const initial = await panel.boundingBox();
+    await page.mouse.move(initial.x + 30, initial.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(200, initial.y - 160, { steps: 10 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().isCollapsed), true);
+
+    await page.evaluate(() => getSelection().selectAllChildren(document.body));
+    const moved = await panel.boundingBox();
+    await page.mouse.move(moved.x + 30, moved.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(350, 180, { steps: 10 });
+    await page.mouse.up();
+    assert.equal(await panel.getAttribute("data-pointer-cancelled"), null);
+    assert.equal((await panel.boundingBox()).x, 320);
+});
+
 function silence() {
     const sampleRate = 8000;
     const samples = Buffer.alloc(sampleRate * 10, 128);
@@ -295,7 +331,7 @@ test(
                 options.signal.addEventListener("abort", () => {
                     document.body.dataset.cancelled = "true";
                 });
-                // Deliver the old response even when the transport loses the abort race.
+                // 模拟传输层未能及时取消请求，旧响应仍会到达。
                 const response = await fetchNative(url, {
                     ...options,
                     signal: undefined,
