@@ -543,6 +543,76 @@ test("glass rim refraction follows the panel spring and leaves the lens center s
     assert.equal(await blur(), 1);
 });
 
+test("glass highlights face the viewport center while the panel moves", async (t) => {
+    const page = await createPage(t);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.addInitScript(() => {
+        localStorage.setItem("thmr-web-plugin:style", "glass");
+    });
+    await page.route("https://radio.yunmoan.cn/api/stations", (route) =>
+        respondJson(route, []),
+    );
+    await page.goto(`${origin}/early`);
+
+    const panel = page.locator(".thmr-container[data-style=glass]");
+    async function checkLighting() {
+        const { shadows, x, y } = await panel.evaluate((element) => {
+            const { left, top, width, height } = element.getBoundingClientRect();
+            const shadow = getComputedStyle(element, "::after").boxShadow;
+            return {
+                shadows: Array.from(
+                    shadow.matchAll(/(-?[\d.]+)px (-?[\d.]+)px [\d.]+px -?[\d.]+px inset/g),
+                    ([, offsetX, offsetY]) => [Number(offsetX), Number(offsetY)],
+                ),
+                x: left + (width - document.documentElement.clientWidth) / 2,
+                y: top + (height - document.documentElement.clientHeight) / 2,
+            };
+        });
+        assert.equal(shadows.length, 4);
+        for (const [highlight, reflection] of [[shadows[0], shadows[1]], [shadows[2], shadows[3]]]) {
+            const [offsetX, offsetY] = highlight;
+            assert.ok(Math.abs(offsetX + reflection[0]) < 0.001);
+            assert.ok(Math.abs(offsetY + reflection[1]) < 0.001);
+            const distance = Math.hypot(x, y);
+            if (distance < 1) {
+                assert.ok(Math.hypot(offsetX, offsetY) < 0.01);
+            } else {
+                assert.ok(offsetX * x + offsetY * y > 0);
+                assert.ok(Math.abs(offsetX * y - offsetY * x) / distance < 0.001);
+            }
+        }
+        return { x, y };
+    }
+
+    assert.ok((await checkLighting()).x > 0);
+    const { x, y, width, height } = await panel.boundingBox();
+    await page.mouse.move(x + 30, y + 8);
+    await page.mouse.down();
+    await page.mouse.move((800 - width) / 2 + 30, (600 - height) / 2 + 8);
+    const center = await checkLighting();
+    assert.ok(Math.hypot(center.x, center.y) < 1);
+    await page.mouse.move(55, 468);
+    const dragged = await checkLighting();
+    assert.ok(dragged.x < 0 && dragged.y > 0);
+    await page.mouse.up();
+    assert.equal((await panel.boundingBox()).x, 0);
+    await checkLighting();
+
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.locator("#thmr-settings-grip").press("ArrowRight");
+    assert.equal((await panel.boundingBox()).x, 16);
+    await checkLighting();
+
+    await page.setViewportSize({ width: 1000, height: 1200 });
+    await page.waitForFunction(() =>
+        Number.parseFloat(document.querySelector("[data-thmr-web-plugin]").shadowRoot
+            .querySelector(".thmr-container").style.getPropertyValue("--thmr-glass-light-y")) < 0,
+    );
+    assert.ok((await checkLighting()).y < 0);
+    await page.reload();
+    assert.ok((await checkLighting()).y < 0);
+});
+
 test("the solid panel lifts without shifting the saved drag coordinates", async (t) => {
     const page = await createPage(t);
     await page.emulateMedia({ reducedMotion: "no-preference" });

@@ -141,16 +141,26 @@
     }
 
     &::after {
+        --thmr-glass-rim-x: calc(1.4px * var(--thmr-glass-light-x));
+        --thmr-glass-rim-y: calc(1.4px * var(--thmr-glass-light-y));
+        --thmr-glass-bevel-x: calc(6.4px * var(--thmr-glass-light-x));
+        --thmr-glass-bevel-y: calc(6.4px * var(--thmr-glass-light-y));
         z-index: -2;
         backdrop-filter: url("#thmr-glass-refraction");
         background-color: var(--thmr-glass-tint);
-        transition: background-color 0.32s ease-in-out;
+        transition:
+            background-color 0.32s ease-in-out,
+            box-shadow 0.1s ease-in-out;
         /* 窄亮边勾出轮廓，较宽的内高光沿圆角向玻璃内部衰减。 */
         box-shadow:
-            inset 1px 1px 1px var(--thmr-glass-highlight),
-            inset -1px -1px 1px var(--thmr-glass-reflection),
-            inset 4px 5px 5px -1px var(--thmr-glass-bevel-highlight),
-            inset -4px -5px 5px -1px var(--thmr-glass-bevel-reflection);
+            inset var(--thmr-glass-rim-x) var(--thmr-glass-rim-y) 1px var(--thmr-glass-highlight),
+            inset calc(-1 * var(--thmr-glass-rim-x)) calc(-1 * var(--thmr-glass-rim-y)) 1px var(--thmr-glass-reflection),
+            inset var(--thmr-glass-bevel-x) var(--thmr-glass-bevel-y) 5px -1px var(--thmr-glass-bevel-highlight),
+            inset calc(-1 * var(--thmr-glass-bevel-x)) calc(-1 * var(--thmr-glass-bevel-y)) 5px -1px var(--thmr-glass-bevel-reflection);
+    }
+
+    &[data-dragging]::after {
+        transition-property: background-color;
     }
 }
 

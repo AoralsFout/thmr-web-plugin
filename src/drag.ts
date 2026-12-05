@@ -1,5 +1,6 @@
 const SNAP_DISTANCE = 40;
 const KEYBOARD_STEP = 16;
+const GLASS_LIGHT_SOFTEN_DISTANCE = 24;
 const KEYBOARD_DIRECTIONS = new Map<string, readonly [number, number]>([
     ["ArrowLeft", [-1, 0]],
     ["ArrowRight", [1, 0]],
@@ -41,7 +42,7 @@ export function enableDrag(
         return { top: parseFloat(style.top), right: parseFloat(style.right) };
     }
 
-    function updateLiftBounds(top: number, right: number, width: number, height: number) {
+    function updatePanelGeometry(top: number, right: number, width: number, height: number) {
         const viewportWidth = viewport.clientWidth;
         const viewportHeight = viewport.clientHeight;
         const left = Math.max(0, viewportWidth - width - right);
@@ -56,6 +57,13 @@ export function enableDrag(
             "--thmr-max-scale-y",
             String(Math.max(1, viewportHeight / Math.max(1, height))),
         );
+
+        // 内阴影沿偏移的反方向照亮边缘，靠近视口中心时逐渐减小偏移。
+        const offsetX = (viewportWidth - width) / 2 - right;
+        const offsetY = top - (viewportHeight - height) / 2;
+        const distance = Math.max(GLASS_LIGHT_SOFTEN_DISTANCE, Math.hypot(offsetX, offsetY));
+        panel.style.setProperty("--thmr-glass-light-x", String(offsetX / distance));
+        panel.style.setProperty("--thmr-glass-light-y", String(offsetY / distance));
     }
 
     function place(top: number, right: number, snap = false) {
@@ -92,7 +100,7 @@ export function enableDrag(
             ].join(" "),
         );
         position = { top, right };
-        updateLiftBounds(top, right, width, height);
+        updatePanelGeometry(top, right, width, height);
         return position;
     }
 
@@ -107,6 +115,9 @@ export function enableDrag(
         // 先应用恢复的坐标，避免浮窗从默认位置滑过来。
         panel.getBoundingClientRect();
         panel.style.removeProperty("transition-property");
+    } else {
+        const { top, right } = layoutPosition();
+        updatePanelGeometry(top, right, panel.offsetWidth, panel.offsetHeight);
     }
 
     panel.addEventListener("pointerdown", (event) => {
@@ -122,7 +133,7 @@ export function enableDrag(
         // 指针捕获无法阻止浏览器原生拖动已选中的文本。
         event.preventDefault();
         const { top, right } = layoutPosition();
-        updateLiftBounds(top, right, panel.offsetWidth, panel.offsetHeight);
+        updatePanelGeometry(top, right, panel.offsetWidth, panel.offsetHeight);
         gesture = {
             pointer: event.pointerId,
             offsetRight: viewport.clientWidth - right - event.clientX,
@@ -169,7 +180,7 @@ export function enableDrag(
             place(target.top, target.right);
         } else {
             const { top, right } = layoutPosition();
-            updateLiftBounds(top, right, panel.offsetWidth, panel.offsetHeight);
+            updatePanelGeometry(top, right, panel.offsetWidth, panel.offsetHeight);
         }
     });
 }
