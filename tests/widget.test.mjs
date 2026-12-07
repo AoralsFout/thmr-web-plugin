@@ -586,12 +586,18 @@ test("glass highlights face the viewport center while the panel moves", async (t
 
     assert.ok((await checkLighting()).x > 0);
     const { x, y, width, height } = await panel.boundingBox();
-    await page.mouse.move(x + 30, y + 8);
+    const viewport = page.viewportSize();
+    const maxLeft = viewport.width - width;
+    const maxTop = viewport.height - height;
+    const grabX = 30;
+    const grabY = 8;
+    await page.mouse.move(x + grabX, y + grabY);
     await page.mouse.down();
-    await page.mouse.move((800 - width) / 2 + 30, (600 - height) / 2 + 8);
+    await page.mouse.move(maxLeft / 2 + grabX, maxTop / 2 + grabY);
     const center = await checkLighting();
     assert.ok(Math.hypot(center.x, center.y) < 1);
-    await page.mouse.move(55, 468);
+    // 按可移动高度选择落点，避免面板高度变化时底边比左边更近。
+    await page.mouse.move(25 + grabX, maxTop * 0.75 + grabY);
     const dragged = await checkLighting();
     assert.ok(dragged.x < 0 && dragged.y > 0);
     await page.mouse.up();
